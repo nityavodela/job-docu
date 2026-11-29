@@ -19,6 +19,7 @@ export interface SyncSnapshot {
   state: SyncState
   pendingCount: number
   hasLongPending: boolean
+  lastSyncedAt?: number
 }
 
 interface RemoteRecord {
@@ -27,6 +28,7 @@ interface RemoteRecord {
 }
 
 let snapshot: SyncSnapshot = { state: 'not-configured', pendingCount: 0, hasLongPending: false }
+let lastSyncedAt: number | undefined
 let lastError = false
 let running = false
 let runAgain = false
@@ -82,6 +84,7 @@ async function refreshSnapshot(): Promise<void> {
       state,
       pendingCount: count,
       hasLongPending: Boolean(token && oldestPendingSince !== undefined && Date.now() - oldestPendingSince > 6 * 60 * 60_000),
+      ...(lastSyncedAt === undefined ? {} : { lastSyncedAt }),
     })
   } catch {
     lastError = true
@@ -256,6 +259,7 @@ export async function syncNow(): Promise<void> {
     await pushPending(token)
     lastError = false
     attempts = 0
+    lastSyncedAt = Date.now()
   } catch {
     lastError = true
     attempts += 1
