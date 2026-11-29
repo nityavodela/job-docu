@@ -161,6 +161,7 @@ function App() {
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('menu')
   const [actionPanel, setActionPanel] = useState<'start' | 'events' | null>(null)
   const [reasonRecord, setReasonRecord] = useState<LogRecord | null>(null)
+  const [reasonStartSection, setReasonStartSection] = useState<'time' | 'forWhat' | 'reason'>('forWhat')
   const [overlapEntryId, setOverlapEntryId] = useState<string | null>(null)
   const [quickReasonTarget, setQuickReasonTarget] = useState<LogEvent | null>(null)
   const [undoableStatusCall, setUndoableStatusCall] = useState<Entry | null>(null)
@@ -546,14 +547,30 @@ function App() {
     setEditor(null)
   }
 
-  async function handleDeleteEntry(entry: Entry) {
+  async function handleDeleteRecord(record: LogRecord) {
     try {
-      await softDeleteRecord(entry)
+      await softDeleteRecord(record)
       localWriteCompleted()
       setEditor(null)
+      setReasonRecord(null)
       setError('')
     } catch (cause) {
-      setError(`Could not delete the entry: ${String(cause)}`)
+      setError(`Could not delete the ${record.kind}: ${String(cause)}`)
+    }
+  }
+
+  async function handleSaveEvent(event: LogEvent, occurredAt: string, forWhat: string): Promise<void> {
+    if (Date.parse(occurredAt) > now) {
+      setError('Event time cannot be later than the current minute.')
+      return
+    }
+    if (forWhat.trim().length > 200) {
+      setError('Reason must be 200 characters or fewer.')
+      return
+    }
+    const latest = loadedRecords.find((item) => item.id === event.id)
+    if (await persist({ ...(latest?.kind === 'event' ? latest : event), occurredAt, forWhat: forWhat.trim() }, 'Event updated')) {
+      setReasonRecord(null)
     }
   }
 
@@ -685,6 +702,14 @@ function App() {
     setOverlapEntryId(null)
   }
 
+  function openReasonSheet(
+    record: LogRecord,
+    initialSection: 'time' | 'forWhat' | 'reason' = record.kind === 'event' ? 'reason' : 'forWhat',
+  ) {
+    setReasonStartSection(initialSection)
+    setReasonRecord(record)
+  }
+
   function startSelectedEntry(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     void startEntry(startType, {
@@ -808,7 +833,7 @@ function App() {
                           <span>Left running from {entry.date}</span>
                           {entry.forWhat && <small>{entry.forWhat}</small>}
                         </div>
-                        <button className="reason-button" onClick={() => setReasonRecord(entry)}>Reason</button>
+                        <button className="reason-button" onClick={() => openReasonSheet(entry)}>Reason</button>
                         <button className="secondary-button" onClick={() => stopAtEndOfStartDay(entry)}>
                           Stop at 23:59 on {entry.date}
                         </button>
@@ -834,7 +859,7 @@ function App() {
                         overlapCount={overlaps.overlapCountByEntryId.get(entry.id) ?? 0}
                         onEdit={() => setEditor({ entry })}
                         onStop={() => stopEntry(entry)}
-                        onReason={() => setReasonRecord(entry)}
+                        onReason={() => openReasonSheet(entry)}
                         onOverlaps={() => setOverlapEntryId(entry.id)}
                       />
                     ))}
@@ -884,15 +909,21 @@ function App() {
                         editable={record.date === todayDate}
                         overlapCount={overlaps.overlapCountByEntryId.get(record.id) ?? 0}
                         onEdit={() => setEditor({ entry: record })}
-                        onReason={() => setReasonRecord(record)}
+                        onReason={() => openReasonSheet(record)}
                         onOverlaps={() => setOverlapEntryId(record.id)}
                       />
                     ) : (
                       <article key={record.id} className="record event-record">
-                        <span className="event-mark">•</span>
-                        <div className="event-info"><strong>{record.type}</strong>{record.forWhat && <small>{record.forWhat}</small>}</div>
-                        <time>{timeInIndia(record.occurredAt)}</time>
-                        <button className="reason-button" onClick={() => setReasonRecord(record)}>Reason</button>
+                        <button
+                          className="event-content"
+                          aria-label={`Edit ${record.type}`}
+                          onClick={() => openReasonSheet(record, 'time')}
+                        >
+                          <span className="event-mark">•</span>
+                          <span className="event-info"><strong>{record.type}</strong>{record.forWhat && <small>{record.forWhat}</small>}</span>
+                          <time>{timeInIndia(record.occurredAt)}</time>
+                        </button>
+                        <button className="reason-button" onClick={() => openReasonSheet(record)}>Reason</button>
                       </article>
                     ))}
                   </div>
@@ -950,9 +981,11 @@ function App() {
       )}
 
       {editor !== null && isToday && (
-        <EntryEditor
+        <RecordBottomSheet
+          mode="entry"
           entry={editor.entry}
           endOnly={editor.endOnly}
+          initialSection={editor.entry || editor.endOnly ? (editor.endOnly ? 'time' : null) : 'time'}
           selectedDate={selectedDate}
           today={todayDate}
           now={now}
@@ -964,20 +997,31 @@ function App() {
           onHideRecent={hideRecent}
           onClose={() => setEditor(null)}
           onSave={handleSaveEntry}
-          onDelete={handleDeleteEntry}
+          onDelete={handleDeleteRecord}
         />
       )}
 
       {reasonRecord && isToday && (
-        <ReasonSheet
+        <RecordBottomSheet
+          mode="reason"
           record={reasonRecord}
+          initialSection={reasonStartSection}
+          selectedDate={selectedDate}
+          today={todayDate}
           records={loadedRecords}
           now={now}
+          nameOptions={nameOptions}
+          onAddName={addLocalName}
           phrases={savedPhrases}
-          hidden={hiddenReasons}
+          hiddenReasons={hiddenReasons}
           onHideRecent={hideRecent}
           onClose={() => setReasonRecord(null)}
-          onSave={(value) => handleSaveReason(reasonRecord, value)}
+          onSave={handleSaveEntry}
+          onSaveReason={(value) => handleSaveReason(reasonRecord, value)}
+          onSaveEvent={(occurredAt, value) => reasonRecord.kind === 'event'
+            ? handleSaveEvent(reasonRecord, occurredAt, value)
+            : Promise.resolve()}
+          onDelete={handleDeleteRecord}
         />
       )}
 
@@ -1163,13 +1207,14 @@ function OverlapSheet({ entry, overlappingEntries, dayStart, dayEnd, now, onClos
   )
 }
 
-function NameSelector({ selected, options, onChange, onAddName, disabled = false, compact = false }: {
+function NameSelector({ selected, options, onChange, onAddName, disabled = false, compact = false, sheet = false }: {
   selected: string[]
   options: string[]
   onChange: (names: string[]) => void
   onAddName: (name: string) => string
   disabled?: boolean
   compact?: boolean
+  sheet?: boolean
 }) {
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState('')
@@ -1202,7 +1247,7 @@ function NameSelector({ selected, options, onChange, onAddName, disabled = false
   }
 
   return (
-    <div className="name-selector">
+    <div className={`name-selector ${sheet ? 'sheet-inline-name-selector' : ''}`}>
       <span className="name-selector-label">With</span>
       <div className={`name-chips ${compact ? 'compact-chip-row' : ''}`} aria-label="Select names">
         {visibleChips.map((name) => {
@@ -1246,7 +1291,7 @@ function NameSelector({ selected, options, onChange, onAddName, disabled = false
         </div>
       )}
       {showAll && (
-        <div className="picker-backdrop" role="presentation" onMouseDown={(event) => {
+        <div className={`picker-backdrop ${sheet ? 'sheet-picker-backdrop' : ''}`} role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setShowAll(false)
         }}>
           <section className="picker-sheet" role="dialog" aria-modal="false" aria-label="All names">
@@ -1444,10 +1489,10 @@ function SyncSettings({
   const statusText = connectionResult || syncStatusLabel(syncSnapshot, now)
 
   return (
-    <div className="modal-backdrop keyboard-aware-backdrop" role="presentation" onMouseDown={(event) => {
+    <div className="settings-backdrop" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose()
     }}>
-      <section className={`editor-modal settings-screen settings-page-${page}`} role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <section className={`settings-modal settings-screen settings-page-${page}`} role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div className="modal-heading settings-heading">
           <div className="settings-title-group">
             {page !== 'menu' && <button type="button" className="settings-back" onClick={() => onPageChange('menu')}>‹ Settings</button>}
@@ -1725,42 +1770,6 @@ function QuickFillField({ type, label, value, onChange, records, now, phrases, h
   )
 }
 
-function ReasonSheet({ record, records, now, phrases, hidden, onHideRecent, onClose, onSave }: {
-  record: LogRecord
-  records: readonly LogRecord[]
-  now: number
-  phrases: SavedPhrases
-  hidden: HiddenReasons
-  onHideRecent: (type: ReasonType, phrase: string) => void
-  onClose: () => void
-  onSave: (value: string) => Promise<void>
-}) {
-  const [value, setValue] = useState('forWhat' in record ? record.forWhat ?? '' : '')
-  return (
-    <section className="reason-sheet" role="dialog" aria-modal="false" aria-label={`Reason for ${record.type}`}>
-      <div className="quick-reason-heading">
-        <strong>Reason · {record.type}</strong>
-        <button type="button" onClick={onClose}>Close</button>
-      </div>
-      <QuickFillField
-        type={record.type}
-        label="For what"
-        value={value}
-        onChange={setValue}
-        records={records}
-        now={now}
-        phrases={phrases}
-        hidden={hidden}
-        onHideRecent={onHideRecent}
-      />
-      <div className="reason-sheet-actions">
-        <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
-        <button type="button" className="primary-button" onClick={() => void onSave(value)}>Save reason</button>
-      </div>
-    </section>
-  )
-}
-
 function QuickReasonStrip({ record, records, now, phrases, hidden, onHideRecent, onSelect, onClose }: {
   record: LogEvent
   records: readonly LogRecord[]
@@ -1790,9 +1799,14 @@ function QuickReasonStrip({ record, records, now, phrases, hidden, onHideRecent,
   )
 }
 
-interface EntryEditorProps {
+type SheetSection = 'type' | 'time' | 'with' | 'forWhat' | 'reason'
+
+interface RecordBottomSheetProps {
+  mode: 'entry' | 'reason'
   entry?: Entry
+  record?: LogRecord
   endOnly?: boolean
+  initialSection: SheetSection | null
   selectedDate: string
   today: string
   now: number
@@ -1804,12 +1818,17 @@ interface EntryEditorProps {
   onHideRecent: (type: ReasonType, phrase: string) => void
   onClose: () => void
   onSave: (data: Omit<Entry, 'id' | 'kind' | 'createdAt' | 'updatedAt' | 'deleted'>, previous?: Entry) => Promise<void>
-  onDelete: (entry: Entry) => Promise<void>
+  onSaveReason?: (value: string) => Promise<void>
+  onSaveEvent?: (occurredAt: string, value: string) => Promise<void>
+  onDelete: (record: LogRecord) => Promise<void>
 }
 
-function EntryEditor({
+function RecordBottomSheet({
+  mode,
   entry,
+  record,
   endOnly = false,
+  initialSection,
   selectedDate,
   today,
   now,
@@ -1821,27 +1840,113 @@ function EntryEditor({
   onHideRecent,
   onClose,
   onSave,
+  onSaveReason,
+  onSaveEvent,
   onDelete,
-}: EntryEditorProps) {
-  const [date, setDate] = useState(entry?.date ?? selectedDate)
+}: RecordBottomSheetProps) {
+  const reasonEntry = mode === 'reason' && record?.kind === 'entry' ? record : undefined
+  const event = mode === 'reason' && record?.kind === 'event' ? record : undefined
+  const currentEntry = mode === 'entry' ? entry : reasonEntry
+  const existingRecord = currentEntry ?? event
+  const date = currentEntry?.date ?? selectedDate
   const [endDate, setEndDate] = useState(entry?.endAt
     ? dateInIndia(new Date(entry.endAt))
     : entry && entry.date < today ? today : entry?.date ?? selectedDate)
-  const [type, setType] = useState<EntryType>(entry?.type ?? 'Work')
+  const [type, setType] = useState<EntryType>(currentEntry?.type ?? 'Work')
   const currentTime = timeInIndia(new Date(now))
-  const [start, setStart] = useState(entry ? timeInIndia(entry.startAt) : currentTime)
-  const [end, setEnd] = useState(entry?.endAt ? timeInIndia(entry.endAt) : currentTime)
-  const [running, setRunning] = useState(entry?.endAt === null && !endOnly)
-  const [selectedNames, setSelectedNames] = useState(splitNames(entry?.withWho ?? ''))
-  const [forWhat, setForWhat] = useState(entry?.forWhat ?? '')
+  const [start, setStart] = useState(currentEntry ? timeInIndia(currentEntry.startAt) : currentTime)
+  const [end, setEnd] = useState(currentEntry?.endAt ? timeInIndia(currentEntry.endAt) : currentTime)
+  const [eventTime, setEventTime] = useState(event ? timeInIndia(event.occurredAt) : currentTime)
+  const [running, setRunning] = useState(currentEntry?.endAt === null && !endOnly)
+  const [selectedNames, setSelectedNames] = useState(splitNames(currentEntry?.withWho ?? ''))
+  const [forWhat, setForWhat] = useState(
+    event?.forWhat ?? currentEntry?.forWhat ?? '',
+  )
   const [exactTimesCleared, setExactTimesCleared] = useState(endOnly)
   const [validationError, setValidationError] = useState('')
-  const hasNames = NAME_ENTRY_TYPE_SET.has(type)
-  const hasDescription = !['Break', 'Washroom', 'Lunch'].includes(type)
+  const [activeSection, setActiveSection] = useState<SheetSection | null>(initialSection)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [showAllPhrases, setShowAllPhrases] = useState(false)
+  const hasNames = !endOnly && mode === 'entry' && NAME_ENTRY_TYPE_SET.has(type)
+  const hasDescription = !endOnly && mode === 'entry' && !['Break', 'Washroom', 'Lunch'].includes(type)
+  const reasonType: ReasonType = event?.type ?? type
+  const sections: SheetSection[] = mode === 'reason'
+    ? event ? ['time', 'reason'] : ['forWhat']
+    : endOnly
+      ? ['time']
+      : ['type', 'time', ...(hasNames ? ['with' as const] : []), ...(hasDescription ? ['forWhat' as const] : [])]
+  const recentPhrases = getRecentReasons(records, reasonType, now, hiddenReasons[reasonType] ?? [], Number.MAX_SAFE_INTEGER)
+  const recentKeys = new Set(recentPhrases.map((phrase) => phrase.toLocaleLowerCase()))
+  const visiblePhrases = [
+    ...recentPhrases.slice(0, 5),
+    ...phrases[reasonType]
+      .filter((phrase) => !recentKeys.has(phrase.toLocaleLowerCase()))
+      .slice(0, 5),
+  ]
+  const allPhrases = [
+    ...recentPhrases,
+    ...phrases[reasonType].filter((phrase) => !recentKeys.has(phrase.toLocaleLowerCase())),
+  ]
+  const isNewEntry = mode === 'entry' && !entry
+  const title = mode === 'reason'
+    ? `Reason · ${existingRecord?.type}`
+    : endOnly
+      ? 'Set end time'
+      : isNewEntry
+        ? 'Add past entry'
+        : 'Edit entry'
 
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const startAt = endOnly && entry ? entry.startAt : indiaTimeToIso(date, start)
+  function sectionLabel(section: SheetSection): string {
+    if (section === 'type') return 'Type'
+    if (section === 'time') return 'Time'
+    if (section === 'with') return 'With'
+    return section === 'reason' ? 'Reason' : 'For what'
+  }
+
+  function sectionSummary(section: SheetSection): string {
+    if (section === 'type') return entryTypeLabel(type)
+    if (section === 'with') return selectedNames.join(', ') || '—'
+    if (section === 'forWhat' || section === 'reason') return forWhat.trim() || '—'
+    if (event) {
+      return `${eventTime}${dateInIndia(new Date(event.occurredAt)) !== today ? ` · ${format(parseISO(dateInIndia(new Date(event.occurredAt))), 'd MMM')}` : ''}`
+    }
+    const timeRange = `${start} to ${running ? 'Running' : end}`
+    const dayLabel = date !== today || (!running && endDate !== today)
+      ? ` · ${format(parseISO(date), 'd MMM')}${endDate !== date ? `–${format(parseISO(endDate), 'd MMM')}` : ''}`
+      : ''
+    return `${timeRange}${dayLabel}`
+  }
+
+  function toggleSection(section: SheetSection) {
+    if (endOnly) return
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    setActiveSection((current) => current === section ? null : section)
+    setValidationError('')
+  }
+
+  async function submit(formEvent: React.FormEvent<HTMLFormElement>) {
+    formEvent.preventDefault()
+    if (mode === 'reason') {
+      if (forWhat.trim().length > 200) {
+        setValidationError('Reason must be 200 characters or fewer.')
+        return
+      }
+      if (event) {
+        const occurredAt = indiaTimeToIso(dateInIndia(new Date(event.occurredAt)), eventTime)
+        if (Date.parse(occurredAt) > now) {
+          setValidationError('Event time cannot be later than the current minute.')
+          return
+        }
+        setValidationError('')
+        if (onSaveEvent) await onSaveEvent(occurredAt, forWhat)
+      } else {
+        setValidationError('')
+        if (onSaveReason) await onSaveReason(forWhat)
+      }
+      return
+    }
+
+    const startAt = endOnly && currentEntry ? currentEntry.startAt : indiaTimeToIso(date, start)
     const endAt = running ? null : indiaTimeToIso(endDate, end)
     if (date > today || endDate > today) {
       setValidationError('Entry times cannot be later than the current day.')
@@ -1855,7 +1960,7 @@ function EntryEditor({
       setValidationError('Start time cannot be after end time.')
       return
     }
-    if (!endOnly && hasDescription && forWhat.trim().length > 200) {
+    if (hasDescription && forWhat.trim().length > 200) {
       setValidationError('For what must be 200 characters or fewer.')
       return
     }
@@ -1871,76 +1976,254 @@ function EntryEditor({
           ? selectedNames.join(', ') || null
           : null,
       forWhat: endOnly && entry ? entry.forWhat : hasDescription ? forWhat.trim() : '',
-      ...(!exactTimesCleared && entry?.startedAtExact !== undefined
-        ? { startedAtExact: entry.startedAtExact }
+      ...(!exactTimesCleared && currentEntry?.startedAtExact !== undefined
+        ? { startedAtExact: currentEntry.startedAtExact }
         : {}),
-      ...(!exactTimesCleared && running === (entry?.endAt === null) && entry?.endedAtExact !== undefined
-        ? { endedAtExact: entry.endedAtExact }
+      ...(!exactTimesCleared && running === (currentEntry?.endAt === null) && currentEntry?.endedAtExact !== undefined
+        ? { endedAtExact: currentEntry.endedAtExact }
         : {}),
-    }, entry)
+    }, currentEntry)
   }
 
   return (
-    <div className="modal-backdrop keyboard-aware-backdrop" role="presentation" onMouseDown={(event) => {
+    <div className="record-sheet-backdrop" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose()
     }}>
-      <section className="editor-modal" role="dialog" aria-modal="true" aria-labelledby="editor-title">
-        <div className="modal-heading">
-          <div><p className="eyebrow">{entry ? 'EDIT ENTRY' : 'ADD TO YOUR LOG'}</p><h2 id="editor-title">{endOnly ? 'Set end time' : entry ? 'Edit entry' : 'Add past entry'}</h2></div>
-          <button className="icon-button" onClick={onClose} aria-label="Close">×</button>
+      <form className="record-sheet" role="dialog" aria-modal="true" aria-labelledby="record-sheet-title" onSubmit={(event) => void submit(event)}>
+        <header className="record-sheet-header">
+          <h2 id="record-sheet-title">{title}</h2>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">×</button>
+        </header>
+        <div className="record-sheet-sections">
+          {sections.map((section) => {
+            const isOpen = activeSection === section
+            return (
+              <section key={section} className={`record-sheet-section ${isOpen ? 'is-open' : ''}`}>
+                {!isOpen ? (
+                  <button
+                    type="button"
+                    className="record-sheet-summary"
+                    aria-expanded="false"
+                    onClick={() => toggleSection(section)}
+                  >
+                    <span className="sheet-summary-label">{sectionLabel(section)}</span>
+                    <span className="sheet-summary-value">{sectionSummary(section)}</span>
+                    <span className="sheet-chevron" aria-hidden="true">›</span>
+                  </button>
+                ) : section === 'type' ? (
+                  <div className="sheet-active-row">
+                    <span className="sheet-active-label">Type</span>
+                    <div className="type-chips compact-chip-row sheet-type-chips" aria-label="Entry type">
+                      {ENTRY_TYPES.map((item) => (
+                        <button
+                          key={item}
+                          type="button"
+                          className={`type-chip ${entryMarkClass(item)} ${type === item ? 'is-selected' : ''}`}
+                          aria-pressed={type === item}
+                          onClick={() => {
+                            setType(item)
+                            setSelectedNames(item === 'Status call' ? [ALL_NAME] : [])
+                            setValidationError('')
+                          }}
+                        >{entryTypeLabel(item)}</button>
+                      ))}
+                    </div>
+                  </div>
+                ) : section === 'time' ? (
+                  <div className={`sheet-time-section ${endOnly ? 'is-end-only' : ''}`}>
+                    {event ? (
+                      <div className="sheet-active-row">
+                        <span className="sheet-active-label">Time</span>
+                        <label className="sheet-time-field sheet-event-time">
+                          {dateInIndia(new Date(event.occurredAt)) !== today && (
+                            <span>{format(parseISO(dateInIndia(new Date(event.occurredAt))), 'd MMM')}</span>
+                          )}
+                          <input
+                            type="time"
+                            aria-label="Event time"
+                            value={eventTime}
+                            max={dateInIndia(new Date(event.occurredAt)) === today ? currentTime : undefined}
+                            onChange={(change) => { setEventTime(change.target.value); setValidationError('') }}
+                            required
+                          />
+                        </label>
+                      </div>
+                    ) : endOnly && currentEntry ? (
+                      <>
+                        <div className="sheet-active-row">
+                          <span className="sheet-active-label">Time</span>
+                          <div className="sheet-time-grid">
+                            <div className="sheet-fixed-time">
+                              <span>Start · {format(parseISO(currentEntry.date), 'd MMM')}</span>
+                              <strong>{timeInIndia(currentEntry.startAt)}</strong>
+                            </div>
+                            <label className="sheet-time-field sheet-end-date-time">
+                              <input
+                                type="date"
+                                aria-label="End date"
+                                value={endDate}
+                                min={currentEntry.date}
+                                max={today}
+                                onChange={(change) => { setEndDate(change.target.value); setExactTimesCleared(true); setValidationError('') }}
+                                required
+                              />
+                              <input
+                                type="time"
+                                aria-label="End time"
+                                value={end}
+                                max={endDate === today ? currentTime : undefined}
+                                onChange={(change) => { setEnd(change.target.value); setExactTimesCleared(true); setValidationError('') }}
+                                required
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="sheet-active-row">
+                          <span className="sheet-active-label">Time</span>
+                          <div className="sheet-time-grid">
+                            <label className="sheet-time-field">
+                              <span>{date !== today ? `Start · ${format(parseISO(date), 'd MMM')}` : 'Start'}</span>
+                              <input
+                                type="time"
+                                aria-label="Start time"
+                                value={start}
+                                max={date === today ? currentTime : undefined}
+                                onChange={(change) => { setStart(change.target.value); setExactTimesCleared(true); setValidationError('') }}
+                                required
+                              />
+                            </label>
+                            <label className="sheet-time-field">
+                              <span>{endDate !== today ? `End · ${format(parseISO(endDate), 'd MMM')}` : 'End'}</span>
+                              <input
+                                type="time"
+                                aria-label="End time"
+                                value={end}
+                                max={endDate === today ? currentTime : undefined}
+                                disabled={running}
+                                onChange={(change) => { setEnd(change.target.value); setExactTimesCleared(true); setValidationError('') }}
+                                required={!running}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                        {currentEntry && !endOnly && (
+                          <label className="sheet-running-toggle">
+                            <input type="checkbox" checked={running} onChange={(change) => {
+                              setRunning(change.target.checked)
+                              setValidationError('')
+                            }} />
+                            <span>Keep running</span>
+                            {!exactTimesCleared && running === (currentEntry.endAt === null) && exactDurationSeconds(currentEntry, Date.now()) !== undefined && (
+                              <small>Exact {exactDurationSeconds(currentEntry, Date.now())}s</small>
+                            )}
+                            <small>Duration {formatDurationForDisplay(currentEntry, now)}</small>
+                          </label>
+                        )}
+                      </>
+                    )}
+                  </div>
+                ) : section === 'with' ? (
+                  <div className="sheet-active-row">
+                    <span className="sheet-active-label">With</span>
+                    <NameSelector
+                      compact
+                      sheet
+                      selected={selectedNames}
+                      options={nameOptions}
+                      onChange={setSelectedNames}
+                      onAddName={onAddName}
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <div className="sheet-active-row">
+                      <label className="sheet-active-label" htmlFor={`sheet-reason-${mode}`}>{sectionLabel(section)}</label>
+                      <input
+                        id={`sheet-reason-${mode}`}
+                        className="sheet-reason-input"
+                        aria-label={section === 'reason' ? 'Reason' : 'For what'}
+                        value={forWhat}
+                        maxLength={200}
+                        onChange={(change) => { setForWhat(change.target.value); setValidationError('') }}
+                      />
+                      {forWhat && <button type="button" className="sheet-clear-button" onClick={() => setForWhat('')}>Clear</button>}
+                    </div>
+                    <div className="sheet-reason-chips compact-chip-row" aria-label="Quick reasons">
+                      {visiblePhrases.map((phrase) => {
+                        const isRecent = recentKeys.has(phrase.toLocaleLowerCase())
+                        return isRecent ? (
+                          <span className="reason-chip-wrap sheet-reason-chip-wrap" key={`recent-${phrase.toLocaleLowerCase()}`}>
+                            <button type="button" className="reason-chip sheet-reason-chip" onClick={() => setForWhat(appendReason(forWhat, phrase))}>{phrase}</button>
+                            <button type="button" className="hide-reason-button sheet-hide-reason" aria-label={`Hide recent ${phrase}`} onClick={() => onHideRecent(reasonType, phrase)}>×</button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="reason-chip-wrap reason-chip sheet-reason-chip"
+                            key={`saved-${phrase.toLocaleLowerCase()}`}
+                            onClick={() => setForWhat(appendReason(forWhat, phrase))}
+                          >{phrase}</button>
+                        )
+                      })}
+                      {allPhrases.length > visiblePhrases.length && (
+                        <button type="button" className="reason-chip more-chip sheet-more-chip" onClick={() => setShowAllPhrases(true)}>More</button>
+                      )}
+                    </div>
+                    {validationError && <p className="sheet-validation-error" role="alert">{validationError}</p>}
+                  </>
+                )}
+              </section>
+            )
+          })}
         </div>
-        <form onSubmit={(event) => void submit(event)}>
-          {!endOnly && <>
-            <label className="field">Start date<input type="date" value={date} min={today} max={today} onChange={(event) => {
-              setDate(event.target.value)
-              setEndDate((current) => current < event.target.value ? event.target.value : current)
-              setExactTimesCleared(true)
-            }} required /></label>
-            <label className="field">Type<select value={type} onChange={(event) => {
-              const nextType = event.target.value as EntryType
-              setType(nextType)
-              setSelectedNames(nextType === 'Status call' ? [ALL_NAME] : [])
-            }}>{ENTRY_TYPES.map((item) => <option key={item} value={item}>{entryTypeLabel(item)}</option>)}</select></label>
-            <label className="field">Start<input type="time" value={start} max={date === today ? currentTime : undefined} onChange={(event) => {
-              setStart(event.target.value)
-              setExactTimesCleared(true)
-            }} required /></label>
-          </>}
-          <label className="field">End date<input type="date" value={endDate} min={endOnly ? entry?.date : date} max={today} onChange={(event) => {
-            setEndDate(event.target.value)
-            setExactTimesCleared(true)
-          }} disabled={running} required={!running} /></label>
-          <label className="field">End<input type="time" value={end} max={endDate === today ? currentTime : undefined} onChange={(event) => {
-            setEnd(event.target.value)
-            setExactTimesCleared(true)
-          }} disabled={running} required={!running} /></label>
-          {!endOnly && entry && <label className="check-field"><input type="checkbox" checked={running} onChange={(event) => setRunning(event.target.checked)} /> Keep running</label>}
-          {!endOnly && entry && <p className="helper-text">Duration: {formatDurationForDisplay(entry, now)}</p>}
-          {entry && !exactTimesCleared && running === (entry.endAt === null) && exactDurationSeconds(entry, Date.now()) !== undefined && (
-            <p className="helper-text">Exact: {exactDurationSeconds(entry, Date.now())}s</p>
+        <footer className="record-sheet-footer">
+          {validationError && activeSection === 'time' && <p className="sheet-validation-error" role="alert">{validationError}</p>}
+          {existingRecord && !endOnly && (
+            <button
+              type="button"
+              className="sheet-delete-button"
+              aria-label={confirmingDelete ? `Confirm delete ${existingRecord.type}` : `Delete ${existingRecord.type}`}
+              onClick={() => {
+                if (!confirmingDelete) {
+                  setConfirmingDelete(true)
+                  return
+                }
+                void onDelete(existingRecord)
+              }}
+            >{confirmingDelete ? 'Confirm delete' : 'Delete'}</button>
           )}
-          {!endOnly && hasNames && <NameSelector selected={selectedNames} options={nameOptions} onChange={setSelectedNames} onAddName={onAddName} />}
-          {!endOnly && hasDescription && (
-            <QuickFillField
-              type={type}
-              label="For what"
-              value={forWhat}
-              onChange={setForWhat}
-              records={records}
-              now={now}
-              phrases={phrases}
-              hidden={hiddenReasons}
-              onHideRecent={onHideRecent}
-            />
-          )}
-          {validationError && <p className="form-error" role="alert">{validationError}</p>}
-          <div className="modal-actions">
-            {entry && !endOnly && <button type="button" className="delete-button" onClick={() => void onDelete(entry)}>Delete</button>}
-            <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
-            <button type="submit" className="primary-button">Save entry</button>
+          <button type="button" className="secondary-button sheet-cancel-button" onClick={onClose}>Cancel</button>
+          <button type="submit" className="primary-button sheet-save-button">Save</button>
+        </footer>
+        {showAllPhrases && (
+          <div className="picker-backdrop sheet-picker-backdrop" role="presentation" onMouseDown={(mouse) => {
+            if (mouse.target === mouse.currentTarget) setShowAllPhrases(false)
+          }}>
+            <section className="picker-sheet" role="dialog" aria-modal="false" aria-label="All reason phrases">
+              <div className="quick-reason-heading">
+                <strong>All reasons</strong>
+                <button type="button" onClick={() => setShowAllPhrases(false)}>Close</button>
+              </div>
+              <div className="picker-chip-list">
+                {allPhrases.map((phrase) => (
+                  <button
+                    key={phrase.toLocaleLowerCase()}
+                    type="button"
+                    className="reason-chip-wrap reason-chip"
+                    onClick={() => {
+                      setForWhat(appendReason(forWhat, phrase))
+                      setShowAllPhrases(false)
+                    }}
+                  >{phrase}</button>
+                ))}
+              </div>
+            </section>
           </div>
-        </form>
-      </section>
+        )}
+      </form>
     </div>
   )
 }
