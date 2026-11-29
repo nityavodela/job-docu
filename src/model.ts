@@ -3,9 +3,16 @@ export const ENTRY_TYPES = [
   'Meeting',
   'Doubts/Queries',
   'Replies',
+  'Status call',
   'Break',
   'Washroom',
   'Lunch',
+] as const
+export const NAME_ENTRY_TYPES = [
+  'Meeting',
+  'Doubts/Queries',
+  'Replies',
+  'Status call',
 ] as const
 export const EVENT_TYPES = [
   'Clock in',
@@ -47,6 +54,7 @@ export interface LogEvent extends BaseRecord {
   kind: 'event'
   occurredAt: string
   type: EventType
+  forWhat?: string
 }
 
 export type LogRecord = Entry | LogEvent

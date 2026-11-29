@@ -1,6 +1,7 @@
 import Dexie, { type EntityTable } from 'dexie'
 import { ENTRY_TYPES, EVENT_TYPES, type EntryType, type EventType, type Entry, type LogEvent, type LogRecord } from './model'
 import { addImportedNames, getLocalNames } from './names'
+import { getSavedPhrases, isSavedPhrases, mergeSavedPhrases } from './reasons'
 
 export {
   ENTRY_TYPES,
@@ -117,7 +118,13 @@ export async function softDeleteRecord(record: LogRecord): Promise<void> {
 
 export async function makeBackup(): Promise<string> {
   const records = await getRecords()
-  return JSON.stringify({ format: 'personal-work-log', version: 4, records, names: getLocalNames() }, null, 2)
+  return JSON.stringify({
+    format: 'personal-work-log',
+    version: 5,
+    records,
+    names: getLocalNames(),
+    phrases: getSavedPhrases(),
+  }, null, 2)
 }
 
 export function isLogRecord(value: unknown): value is LogRecord {
@@ -151,7 +158,8 @@ export function isLogRecord(value: unknown): value is LogRecord {
     const event = item as Partial<LogEvent>
     return (
       typeof event.occurredAt === 'string' &&
-      EVENT_TYPES.includes(event.type as EventType)
+      EVENT_TYPES.includes(event.type as EventType) &&
+      (event.forWhat === undefined || typeof event.forWhat === 'string')
     )
   }
   return false
@@ -163,19 +171,22 @@ export async function restoreBackup(contents: string): Promise<number> {
     !backup ||
     typeof backup !== 'object' ||
     (backup as { format?: unknown }).format !== 'personal-work-log' ||
-    ![undefined, 1, 2, 3, 4].includes((backup as { version?: number }).version) ||
+    ![undefined, 1, 2, 3, 4, 5].includes((backup as { version?: number }).version) ||
     !Array.isArray((backup as { records?: unknown }).records)
   ) {
     throw new Error('This file is not a valid Work log backup.')
   }
 
-  const parsedBackup = backup as { records: unknown[]; names?: unknown }
+  const parsedBackup = backup as { records: unknown[]; names?: unknown; phrases?: unknown }
   if (
     parsedBackup.names !== undefined &&
     (!Array.isArray(parsedBackup.names) || !parsedBackup.names.every((name) =>
       typeof name === 'string' && name.trim().length > 0 && !name.includes(','),
     ))
   ) {
+    throw new Error('This file is not a valid Work log backup.')
+  }
+  if (parsedBackup.phrases !== undefined && !isSavedPhrases(parsedBackup.phrases)) {
     throw new Error('This file is not a valid Work log backup.')
   }
   const migratedRecords = parsedBackup.records.map(migrateLegacyEvent)
@@ -196,6 +207,7 @@ export async function restoreBackup(contents: string): Promise<number> {
   })
   if (newRecords.length) await database.records.bulkAdd(newRecords)
   if (parsedBackup.names) addImportedNames(parsedBackup.names as string[])
+  if (parsedBackup.phrases) mergeSavedPhrases(parsedBackup.phrases)
   return newRecords.length
 }
 

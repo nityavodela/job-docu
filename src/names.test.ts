@@ -26,7 +26,9 @@ describe('saved name list', () => {
     expect(getLocalNames()).toEqual(['Alice'])
     expect(() => rememberName('')).toThrow('Enter a name.')
     expect(() => rememberName('Bob, Jr')).toThrow('Names cannot contain commas.')
+    expect(() => rememberName('All')).toThrow('built-in name')
     expect(() => rememberName('aLiCe')).toThrow('already in the list')
+    expect(getLocalNames()).toEqual(['Alice'])
   })
 
   it('keeps saved names explicit and removes a name without changing entry data', () => {
@@ -46,6 +48,19 @@ describe('saved name list', () => {
       updatedAt: '2026-11-24T03:10:00.000Z',
       deleted: false,
     }])).toEqual(['Alice', 'Bob'])
+    expect(getNamesFromEntries([{
+      id: 'legacy-all',
+      kind: 'entry',
+      date: '2026-11-24',
+      startAt: '2026-11-24T03:00:00.000Z',
+      endAt: '2026-11-24T03:10:00.000Z',
+      type: 'Status call',
+      withWho: 'All, Alex',
+      forWhat: '',
+      createdAt: '2026-11-24T03:00:00.000Z',
+      updatedAt: '2026-11-24T03:10:00.000Z',
+      deleted: false,
+    }])).toEqual(['Alex'])
   })
 
   it('imports only explicitly supplied names and merges without case-insensitive duplicates', () => {
