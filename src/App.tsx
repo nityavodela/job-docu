@@ -16,6 +16,7 @@ import {
   saveRecord,
   softDeleteRecord,
 } from './db'
+import { NAME_ENTRY_TYPES } from './model'
 import {
   getSyncToken,
   localWriteCompleted,
@@ -29,13 +30,28 @@ import {
   addImportedNames,
   getLocalNames,
   getNamesFromEntries,
+  ALL_NAME,
   rememberName,
   removeSavedName,
   splitNames,
 } from './names'
+import {
+  addSavedPhrase,
+  appendReason,
+  getHiddenReasons,
+  getRecentReasons,
+  getSavedPhrases,
+  hideRecentReason,
+  REASON_TYPES,
+  removeSavedPhrase,
+  type HiddenReasons,
+  type ReasonType,
+  type SavedPhrases,
+} from './reasons'
 import { calculateDayTotals } from './totals'
 
 const TIME_ZONE = 'Asia/Kolkata'
+const NAME_ENTRY_TYPE_SET: ReadonlySet<EntryType> = new Set(NAME_ENTRY_TYPES)
 const dayFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: TIME_ZONE,
   year: 'numeric',
@@ -94,7 +110,7 @@ function minutesLabel(minutes: number): string {
   return durationLabel(minutes * 60_000)
 }
 
-function entryTypeLabel(type: EntryType): string {
+function entryTypeLabel(type: EntryType | EventType): string {
   return type === 'Doubts/Queries' ? 'Doubts / Queries' : type
 }
 
@@ -138,13 +154,16 @@ function App() {
   const [storageStatus, setStorageStatus] = useState('Checking…')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [darkMode, setDarkMode] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [actionPanel, setActionPanel] = useState<'start' | 'events' | null>(null)
+  const [reasonRecord, setReasonRecord] = useState<LogRecord | null>(null)
+  const [quickReasonTarget, setQuickReasonTarget] = useState<LogEvent | null>(null)
   const [startType, setStartType] = useState<EntryType>('Work')
   const [startNames, setStartNames] = useState<string[]>([])
   const [startForWhat, setStartForWhat] = useState('')
   const [localNames, setLocalNames] = useState<string[]>(getLocalNames)
+  const [savedPhrases, setSavedPhrases] = useState<SavedPhrases>(getSavedPhrases)
+  const [hiddenReasons, setHiddenReasons] = useState<HiddenReasons>(getHiddenReasons)
   const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot>({
     state: 'not-configured',
     pendingCount: 0,
@@ -229,7 +248,7 @@ function App() {
 
   const entries = dayRecords.filter((record): record is Entry => record.kind === 'entry')
   const events = dayRecords.filter((record): record is LogEvent => record.kind === 'event')
-  const nameOptions = localNames
+  const nameOptions = [ALL_NAME, ...localNames.filter((name) => name.toLocaleLowerCase() !== ALL_NAME.toLocaleLowerCase())]
   const importableNames = getNamesFromEntries(loadedRecords)
     .filter((name) => !localNames.some((saved) => saved.toLocaleLowerCase() === name.toLocaleLowerCase()))
   const createdAtExact = (record: LogRecord) => {
@@ -296,15 +315,32 @@ function App() {
     setStartNames((current) => current.filter((saved) => saved.toLocaleLowerCase() !== name.toLocaleLowerCase()))
   }
 
-  async function persist(record: LogRecord, message = '') {
+  function addPhrase(type: ReasonType, phrase: string): string {
+    const added = addSavedPhrase(type, phrase)
+    setSavedPhrases(getSavedPhrases())
+    return added
+  }
+
+  function removePhrase(type: ReasonType, phrase: string): void {
+    removeSavedPhrase(type, phrase)
+    setSavedPhrases(getSavedPhrases())
+  }
+
+  function hideRecent(type: ReasonType, phrase: string): void {
+    setHiddenReasons(hideRecentReason(type, phrase))
+  }
+
+  async function persist(record: LogRecord, message = ''): Promise<boolean> {
     try {
       await saveRecord(record)
       localWriteCompleted()
       setError('')
       setNotice(message)
       if (message) window.setTimeout(() => setNotice(''), 2500)
+      return true
     } catch (cause) {
       setError(`Could not save your change: ${String(cause)}`)
+      return false
     }
   }
 
@@ -330,7 +366,7 @@ function App() {
     }, `${type} started`)
   }
 
-  function addEvent(type: EventType) {
+  async function addEvent(type: EventType) {
     const createdAtExact = Date.now()
     const stamp = new Date(createdAtExact)
     stamp.setSeconds(0, 0)
@@ -341,12 +377,20 @@ function App() {
       createdAtExact,
       occurredAt: iso,
       type,
+      forWhat: '',
       createdAt: iso,
       updatedAt: iso,
       deleted: false,
     }
-    void persist(event, `${type} logged`)
     setActionPanel(null)
+    setQuickReasonTarget(null)
+    const saved = await persist(event, `${type} logged`)
+    if (saved && (type === 'Connection lost' || type === 'System restart')) {
+      setQuickReasonTarget(event)
+      window.setTimeout(() => {
+        setQuickReasonTarget((current) => current?.id === event.id ? null : current)
+      }, 12_000)
+    }
   }
 
   function stopEntry(entry: Entry) {
@@ -416,6 +460,28 @@ function App() {
     }
   }
 
+  async function handleSaveReason(record: LogRecord, value: string): Promise<void> {
+    if (value.trim().length > 200) {
+      setError('For what must be 200 characters or fewer.')
+      return
+    }
+    const latest = loadedRecords.find((item) => item.id === record.id) ?? record
+    const updated = { ...latest, forWhat: value.trim() } as LogRecord
+    if (await persist(updated, 'Reason saved')) {
+      setReasonRecord(null)
+      if (quickReasonTarget?.id === record.id) setQuickReasonTarget(null)
+    }
+  }
+
+  async function applyQuickReason(record: LogEvent, phrase: string): Promise<void> {
+    const forWhat = appendReason(record.forWhat ?? '', phrase)
+    if (forWhat === (record.forWhat ?? '')) {
+      setQuickReasonTarget(null)
+      return
+    }
+    if (await persist({ ...record, forWhat }, 'Reason saved')) setQuickReasonTarget(null)
+  }
+
   async function copyForExcel() {
     const rows = [
       ['Date', 'Start', 'End', 'Type', 'With who', 'For what', 'Minutes', 'Seconds'],
@@ -432,7 +498,7 @@ function App() {
               ? String((record.endedAtExact - record.startedAtExact) / 1000)
               : '',
           ]
-        : [selectedDate, timeInIndia(record.occurredAt), '', record.type, '', '', '', '']),
+        : [selectedDate, timeInIndia(record.occurredAt), '', record.type, '', record.forWhat ?? '', '', '']),
     ]
     try {
       await navigator.clipboard.writeText(rows.map((row) => row.map((field) => field.replace(/[\t\r\n]/g, ' ')).join('\t')).join('\n'))
@@ -460,7 +526,10 @@ function App() {
       '',
       'Timeline',
       ...reportItems.map(({ record, start, end, duration }) => {
-        if (record.kind === 'event') return `${timeInIndia(new Date(start))}  ${record.type}`
+        if (record.kind === 'event') {
+          const reason = record.forWhat?.trim()
+          return `${timeInIndia(new Date(start))}  ${record.type}${reason ? `  ${reason}` : ''}`
+        }
         const rangeEnd = end === undefined
           ? ''
           : `–${timeInIndia(new Date(Math.min(end, dayEnd - 60_000)))}`
@@ -498,6 +567,7 @@ function App() {
     try {
       const added = await restoreBackup(await file.text())
       setLocalNames(getLocalNames())
+      setSavedPhrases(getSavedPhrases())
       localWriteCompleted()
       setError('')
       setNotice(`Restore complete: ${added} new ${added === 1 ? 'record' : 'records'} added`)
@@ -518,26 +588,21 @@ function App() {
   function startSelectedEntry(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     startEntry(startType, {
-      withWho: ['Meeting', 'Doubts/Queries', 'Replies'].includes(startType) ? startNames.join(', ') || null : null,
+      withWho: NAME_ENTRY_TYPE_SET.has(startType) ? startNames.join(', ') || null : null,
       forWhat: startForWhat.trim(),
     })
-    setStartNames([])
+    setStartNames(startType === 'Status call' ? [ALL_NAME] : [])
     setStartForWhat('')
     setActionPanel(null)
   }
 
   return (
-    <main className="app-shell" data-theme={darkMode ? 'dark' : 'light'}>
+    <main className="app-shell">
       <header className="topbar">
         <div>
           <p className="eyebrow">PERSONAL · OFFLINE</p>
           <h1>Work log</h1>
         </div>
-        {!isFuture && (
-          <button className="theme-toggle" onClick={() => setDarkMode((value) => !value)} aria-label="Toggle light and dark mode">
-            {darkMode ? '☀ Light' : '☾ Dark'}
-          </button>
-        )}
       </header>
 
       {isFuture ? (
@@ -592,7 +657,7 @@ function App() {
                 <h3>Per-type totals</h3>
                 <div className="type-total-grid">
                   {ENTRY_TYPES.map((type) => (
-                    <div key={type}><span>{entryTypeLabel(type)}</span><strong>{minutesLabel(totals.byType[type])}</strong></div>
+                    <div key={type}><span className={`record-type-tag ${entryMarkClass(type)}`}>{entryTypeLabel(type)}</span><strong>{minutesLabel(totals.byType[type])}</strong></div>
                   ))}
                 </div>
               </section>
@@ -602,14 +667,15 @@ function App() {
                   <div className="record-list">
                     {reportItems.map(({ record, start, end, duration }) => record.kind === 'event' ? (
                       <article key={record.id} className="timeline-row event-record">
-                        <time>{timeInIndia(new Date(start))}</time><strong>{record.type}</strong>
+                        <time>{timeInIndia(new Date(start))}</time>
+                        <div className="event-info"><strong>{record.type}</strong>{record.forWhat && <small>{record.forWhat}</small>}</div>
                       </article>
                     ) : (
                       <article key={record.id} className="timeline-row">
                         <span className={`record-mark ${entryMarkClass(record.type)}`} />
                         <div className="timeline-entry">
                           <span className="timeline-time">{timeInIndia(new Date(start))}–{end === undefined ? '' : timeInIndia(new Date(Math.min(end, dayEnd - 60_000)))}</span>
-                          <strong>{entryTypeLabel(record.type)} · {duration}</strong>
+                          <strong className={`record-type-tag ${entryMarkClass(record.type)}`}>{entryTypeLabel(record.type)} · {duration}</strong>
                           {(record.withWho || record.forWhat) && <small>{[record.withWho, record.forWhat].filter(Boolean).join(' · ')}</small>}
                         </div>
                       </article>
@@ -631,9 +697,11 @@ function App() {
                     {leftRunningEntries.map((entry) => (
                       <article key={entry.id} className="left-running-record">
                         <div>
-                          <strong>{entryTypeLabel(entry.type)}</strong>
+                          <strong className={`record-type-tag ${entryMarkClass(entry.type)}`}>{entryTypeLabel(entry.type)}</strong>
                           <span>Left running from {entry.date}</span>
+                          {entry.forWhat && <small>{entry.forWhat}</small>}
                         </div>
+                        <button className="reason-button" onClick={() => setReasonRecord(entry)}>Reason</button>
                         <button className="secondary-button" onClick={() => stopAtEndOfStartDay(entry)}>
                           Stop at 23:59 on {entry.date}
                         </button>
@@ -658,6 +726,7 @@ function App() {
                         now={now}
                         onEdit={() => setEditor({ entry })}
                         onStop={() => stopEntry(entry)}
+                        onReason={() => setReasonRecord(entry)}
                       />
                     ))}
                   </div>
@@ -679,7 +748,7 @@ function App() {
                 </div>
                 <div className="type-total-grid compact-type-totals">
                   {ENTRY_TYPES.map((type) => (
-                    <div key={type}><span>{entryTypeLabel(type)}</span><strong>{minutesLabel(totals.byType[type])}</strong></div>
+                    <div key={type}><span className={`record-type-tag ${entryMarkClass(type)}`}>{entryTypeLabel(type)}</span><strong>{minutesLabel(totals.byType[type])}</strong></div>
                   ))}
                 </div>
               </section>
@@ -704,10 +773,14 @@ function App() {
                         now={now}
                         editable={record.date === todayDate}
                         onEdit={() => setEditor({ entry: record })}
+                        onReason={() => setReasonRecord(record)}
                       />
                     ) : (
                       <article key={record.id} className="record event-record">
-                        <span className="event-mark">•</span><strong>{record.type}</strong><time>{timeInIndia(record.occurredAt)}</time>
+                        <span className="event-mark">•</span>
+                        <div className="event-info"><strong>{record.type}</strong>{record.forWhat && <small>{record.forWhat}</small>}</div>
+                        <time>{timeInIndia(record.occurredAt)}</time>
+                        <button className="reason-button" onClick={() => setReasonRecord(record)}>Reason</button>
                       </article>
                     ))}
                   </div>
@@ -737,7 +810,7 @@ function App() {
           <p className="sync-warning" role="alert">Some entries have been unsynced for more than 6 hours.</p>
         )}
         <button className="secondary-button settings-toggle" onClick={() => setSettingsOpen((open) => !open)}>
-          {settingsOpen ? 'Close sync settings' : 'Sync settings'}
+          {settingsOpen ? 'Close settings' : 'Settings'}
         </button>
         {settingsOpen && (
           <SyncSettings
@@ -747,6 +820,9 @@ function App() {
             onAddName={addLocalName}
             onAddNames={addNamesToDevice}
             onRemoveName={removeNameFromDevice}
+            savedPhrases={savedPhrases}
+            onAddPhrase={addPhrase}
+            onRemovePhrase={removePhrase}
           />
         )}
       </section>}
@@ -768,9 +844,39 @@ function App() {
           now={now}
           nameOptions={nameOptions}
           onAddName={addLocalName}
+          records={loadedRecords}
+          phrases={savedPhrases}
+          hiddenReasons={hiddenReasons}
+          onHideRecent={hideRecent}
           onClose={() => setEditor(null)}
           onSave={handleSaveEntry}
           onDelete={handleDeleteEntry}
+        />
+      )}
+
+      {reasonRecord && isToday && (
+        <ReasonSheet
+          record={reasonRecord}
+          records={loadedRecords}
+          now={now}
+          phrases={savedPhrases}
+          hidden={hiddenReasons}
+          onHideRecent={hideRecent}
+          onClose={() => setReasonRecord(null)}
+          onSave={(value) => handleSaveReason(reasonRecord, value)}
+        />
+      )}
+
+      {quickReasonTarget && isToday && (
+        <QuickReasonStrip
+          record={quickReasonTarget}
+          records={loadedRecords}
+          now={now}
+          phrases={savedPhrases}
+          hidden={hiddenReasons}
+          onHideRecent={hideRecent}
+          onSelect={(phrase) => void applyQuickReason(quickReasonTarget, phrase)}
+          onClose={() => setQuickReasonTarget(null)}
         />
       )}
 
@@ -791,12 +897,12 @@ function App() {
                     aria-pressed={startType === type}
                     onClick={() => {
                       setStartType(type)
-                      if (type === 'Work' || ['Break', 'Washroom', 'Lunch'].includes(type)) setStartNames([])
+                      setStartNames(type === 'Status call' ? [ALL_NAME] : [])
                     }}
                   >{entryTypeLabel(type)}</button>
                 ))}
               </div>
-              {['Meeting', 'Doubts/Queries', 'Replies'].includes(startType) && (
+              {NAME_ENTRY_TYPE_SET.has(startType) && (
                 <NameSelector selected={startNames} options={nameOptions} onChange={setStartNames} onAddName={addLocalName} />
               )}
               <button type="button" className="manage-names-link" onClick={() => {
@@ -804,9 +910,17 @@ function App() {
                 setSettingsOpen(true)
               }}>Manage names</button>
               {!['Break', 'Washroom', 'Lunch'].includes(startType) && (
-                <label className="field">For what
-                  <input value={startForWhat} onChange={(event) => setStartForWhat(event.target.value)} />
-                </label>
+                <QuickFillField
+                  type={startType}
+                  label="For what"
+                  value={startForWhat}
+                  onChange={setStartForWhat}
+                  records={loadedRecords}
+                  now={now}
+                  phrases={savedPhrases}
+                  hidden={hiddenReasons}
+                  onHideRecent={hideRecent}
+                />
               )}
               <button type="submit" className="primary-button panel-start">Start</button>
             </form>
@@ -831,18 +945,19 @@ function App() {
   )
 }
 
-function EntryListRow({ entry, now, onEdit, onStop, editable = true }: {
+function EntryListRow({ entry, now, onEdit, onStop, onReason, editable = true }: {
   entry: Entry
   now: number
   onEdit?: () => void
   onStop?: () => void
+  onReason?: () => void
   editable?: boolean
 }) {
   const content = (
     <>
       <span className={`record-mark ${entryMarkClass(entry.type)}`} />
       <span className="record-info">
-        <strong>{entryTypeLabel(entry.type)}</strong>
+        <strong className={`record-type-tag ${entryMarkClass(entry.type)}`}>{entryTypeLabel(entry.type)}</strong>
         <span>{timeInIndia(entry.startAt)} – {entry.endAt ? timeInIndia(entry.endAt) : 'Running now'}</span>
         {(entry.withWho || entry.forWhat) && <small>{[entry.withWho, entry.forWhat].filter(Boolean).join(' · ')}</small>}
       </span>
@@ -854,6 +969,7 @@ function EntryListRow({ entry, now, onEdit, onStop, editable = true }: {
       {editable
         ? <button className="record-content" onClick={onEdit}>{content}</button>
         : <div className="record-content">{content}</div>}
+      {onReason && <button className="reason-button" onClick={onReason}>Reason</button>}
       {onStop && <button className="stop-button" onClick={onStop}>Stop</button>}
     </article>
   )
@@ -870,7 +986,11 @@ function NameSelector({ selected, options, onChange, onAddName, disabled = false
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const known = new Set(options.map((name) => name.toLocaleLowerCase()))
-  const chips = [...selected.filter((name) => !known.has(name.toLocaleLowerCase())), ...options]
+  const chips = [
+    ...options.filter((name) => name.toLocaleLowerCase() === ALL_NAME.toLocaleLowerCase()),
+    ...selected.filter((name) => !known.has(name.toLocaleLowerCase()) && name.toLocaleLowerCase() !== ALL_NAME.toLocaleLowerCase()),
+    ...options.filter((name) => name.toLocaleLowerCase() !== ALL_NAME.toLocaleLowerCase()),
+  ]
 
   function toggle(name: string) {
     const exists = selected.some((item) => item.toLocaleLowerCase() === name.toLocaleLowerCase())
@@ -951,6 +1071,9 @@ function SyncSettings({
   onAddName,
   onAddNames,
   onRemoveName,
+  savedPhrases,
+  onAddPhrase,
+  onRemovePhrase,
 }: {
   onClose: () => void
   names: string[]
@@ -958,6 +1081,9 @@ function SyncSettings({
   onAddName: (name: string) => string
   onAddNames: (names: string[]) => string[]
   onRemoveName: (name: string) => void
+  savedPhrases: SavedPhrases
+  onAddPhrase: (type: ReasonType, phrase: string) => string
+  onRemovePhrase: (type: ReasonType, phrase: string) => void
 }) {
   const [token, setToken] = useState('')
   const [message, setMessage] = useState('')
@@ -967,6 +1093,9 @@ function SyncSettings({
   const [nameError, setNameError] = useState('')
   const [showImport, setShowImport] = useState(false)
   const [selectedImports, setSelectedImports] = useState<string[]>([])
+  const [phraseType, setPhraseType] = useState<ReasonType>('Work')
+  const [phraseDraft, setPhraseDraft] = useState('')
+  const [phraseError, setPhraseError] = useState('')
 
   useEffect(() => {
     try {
@@ -1023,6 +1152,17 @@ function SyncSettings({
     }
   }
 
+  function addPhrase(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    try {
+      onAddPhrase(phraseType, phraseDraft)
+      setPhraseDraft('')
+      setPhraseError('')
+    } catch (cause) {
+      setPhraseError(cause instanceof Error ? cause.message : 'Could not save that phrase.')
+    }
+  }
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose()
@@ -1036,21 +1176,21 @@ function SyncSettings({
           <section className="settings-names" aria-labelledby="saved-names-title">
             <h3 id="saved-names-title">Names</h3>
             <p className="sync-message">Names are saved on this device.</p>
-            {names.length ? (
-              <ul className="saved-name-list">
-                {names.map((name) => (
-                  <li key={name.toLocaleLowerCase()}>
-                    <span>{name}</span>
-                    <button
-                      type="button"
-                      className="remove-name-button"
-                      aria-label={`Remove ${name}`}
-                      onClick={() => onRemoveName(name)}
-                    >×</button>
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="sync-message">No saved names yet.</p>}
+            <ul className="saved-name-list">
+              <li><span>{ALL_NAME} <span className="built-in-name">Built-in</span></span></li>
+              {names.map((name) => (
+                <li key={name.toLocaleLowerCase()}>
+                  <span>{name}</span>
+                  <button
+                    type="button"
+                    className="remove-name-button"
+                    aria-label={`Remove ${name}`}
+                    onClick={() => onRemoveName(name)}
+                  >×</button>
+                </li>
+              ))}
+            </ul>
+            {!names.length && <p className="sync-message">No saved names yet.</p>}
             <form className="settings-name-form" onSubmit={addName}>
               <input aria-label="Add a name" value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} />
               <button type="submit" className="secondary-button">Add name</button>
@@ -1080,6 +1220,39 @@ function SyncSettings({
               </div>
             )}
           </section>
+          <section className="settings-phrases" aria-labelledby="saved-phrases-title">
+            <h3 id="saved-phrases-title">Saved phrases</h3>
+            <p className="sync-message">Phrases are saved on this device and included in backups.</p>
+            <label className="field">
+              Type
+              <select value={phraseType} onChange={(event) => {
+                setPhraseType(event.target.value as ReasonType)
+                setPhraseError('')
+              }}>
+                {REASON_TYPES.map((type) => <option key={type} value={type}>{entryTypeLabel(type)}</option>)}
+              </select>
+            </label>
+            {savedPhrases[phraseType].length ? (
+              <ul className="saved-phrase-list">
+                {savedPhrases[phraseType].map((phrase) => (
+                  <li key={phrase.toLocaleLowerCase()}>
+                    <span>{phrase}</span>
+                    <button
+                      type="button"
+                      className="remove-phrase-button"
+                      aria-label={`Remove ${phrase}`}
+                      onClick={() => onRemovePhrase(phraseType, phrase)}
+                    >×</button>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="sync-message">No saved phrases for this type.</p>}
+            <form className="settings-phrase-form" onSubmit={addPhrase}>
+              <input aria-label="Add a saved phrase" value={phraseDraft} maxLength={200} onChange={(event) => setPhraseDraft(event.target.value)} />
+              <button type="submit" className="secondary-button">Add phrase</button>
+            </form>
+            {phraseError && <p className="form-error" role="alert">{phraseError}</p>}
+          </section>
           <label className="field">
             Sync token
             <input
@@ -1105,6 +1278,145 @@ function SyncSettings({
   )
 }
 
+function ReasonChips({ type, records, now, phrases, hidden, onHideRecent, onSelect }: {
+  type: ReasonType
+  records: readonly LogRecord[]
+  now: number
+  phrases: SavedPhrases
+  hidden: HiddenReasons
+  onHideRecent: (type: ReasonType, phrase: string) => void
+  onSelect: (phrase: string) => void
+}) {
+  const recent = getRecentReasons(records, type, now, hidden[type] ?? [])
+  return (
+    <>
+      {recent.length > 0 && (
+        <div className="quick-fill-group">
+          <span className="quick-fill-label">Recents</span>
+          {recent.map((phrase) => (
+            <span className="reason-chip-wrap" key={`recent-${phrase.toLocaleLowerCase()}`}>
+              <button type="button" className="reason-chip" onClick={() => onSelect(phrase)}>{phrase}</button>
+              <button
+                type="button"
+                className="hide-reason-button"
+                aria-label={`Hide recent ${phrase}`}
+                onClick={() => onHideRecent(type, phrase)}
+              >×</button>
+            </span>
+          ))}
+        </div>
+      )}
+      {phrases[type].length > 0 && (
+        <div className="quick-fill-group">
+          <span className="quick-fill-label">Saved phrases</span>
+          {phrases[type].map((phrase) => (
+            <button type="button" className="reason-chip-wrap reason-chip" key={`saved-${phrase.toLocaleLowerCase()}`} onClick={() => onSelect(phrase)}>
+              {phrase}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
+function QuickFillField({ type, label, value, onChange, records, now, phrases, hidden, onHideRecent }: {
+  type: ReasonType
+  label: string
+  value: string
+  onChange: (value: string) => void
+  records: readonly LogRecord[]
+  now: number
+  phrases: SavedPhrases
+  hidden: HiddenReasons
+  onHideRecent: (type: ReasonType, phrase: string) => void
+}) {
+  return (
+    <div className="quick-fill-field">
+      <div className="quick-fill-heading">
+        <label className="field">{label}
+          <input value={value} maxLength={200} onChange={(event) => onChange(event.target.value)} />
+        </label>
+        {value && <button type="button" className="quick-fill-clear" onClick={() => onChange('')}>Clear</button>}
+      </div>
+      <ReasonChips
+        type={type}
+        records={records}
+        now={now}
+        phrases={phrases}
+        hidden={hidden}
+        onHideRecent={onHideRecent}
+        onSelect={(phrase) => onChange(appendReason(value, phrase))}
+      />
+    </div>
+  )
+}
+
+function ReasonSheet({ record, records, now, phrases, hidden, onHideRecent, onClose, onSave }: {
+  record: LogRecord
+  records: readonly LogRecord[]
+  now: number
+  phrases: SavedPhrases
+  hidden: HiddenReasons
+  onHideRecent: (type: ReasonType, phrase: string) => void
+  onClose: () => void
+  onSave: (value: string) => Promise<void>
+}) {
+  const [value, setValue] = useState('forWhat' in record ? record.forWhat ?? '' : '')
+  return (
+    <section className="reason-sheet" role="dialog" aria-modal="false" aria-label={`Reason for ${record.type}`}>
+      <div className="quick-reason-heading">
+        <strong>Reason · {record.type}</strong>
+        <button type="button" onClick={onClose}>Close</button>
+      </div>
+      <QuickFillField
+        type={record.type}
+        label="For what"
+        value={value}
+        onChange={setValue}
+        records={records}
+        now={now}
+        phrases={phrases}
+        hidden={hidden}
+        onHideRecent={onHideRecent}
+      />
+      <div className="reason-sheet-actions">
+        <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
+        <button type="button" className="primary-button" onClick={() => void onSave(value)}>Save reason</button>
+      </div>
+    </section>
+  )
+}
+
+function QuickReasonStrip({ record, records, now, phrases, hidden, onHideRecent, onSelect, onClose }: {
+  record: LogEvent
+  records: readonly LogRecord[]
+  now: number
+  phrases: SavedPhrases
+  hidden: HiddenReasons
+  onHideRecent: (type: ReasonType, phrase: string) => void
+  onSelect: (phrase: string) => void
+  onClose: () => void
+}) {
+  return (
+    <section className="quick-reason-strip" aria-label={`Reason for ${record.type}`}>
+      <div className="quick-reason-heading">
+        <strong>Add a reason for {record.type}</strong>
+        <button type="button" onClick={onClose}>Dismiss</button>
+      </div>
+      <ReasonChips
+        type={record.type}
+        records={records}
+        now={now}
+        phrases={phrases}
+        hidden={hidden}
+        onHideRecent={onHideRecent}
+        onSelect={onSelect}
+      />
+    </section>
+  )
+}
+
 interface EntryEditorProps {
   entry?: Entry
   endOnly?: boolean
@@ -1113,6 +1425,10 @@ interface EntryEditorProps {
   now: number
   nameOptions: string[]
   onAddName: (name: string) => string
+  records: readonly LogRecord[]
+  phrases: SavedPhrases
+  hiddenReasons: HiddenReasons
+  onHideRecent: (type: ReasonType, phrase: string) => void
   onClose: () => void
   onSave: (data: Omit<Entry, 'id' | 'kind' | 'createdAt' | 'updatedAt' | 'deleted'>, previous?: Entry) => Promise<void>
   onDelete: (entry: Entry) => Promise<void>
@@ -1126,6 +1442,10 @@ function EntryEditor({
   now,
   nameOptions,
   onAddName,
+  records,
+  phrases,
+  hiddenReasons,
+  onHideRecent,
   onClose,
   onSave,
   onDelete,
@@ -1143,7 +1463,7 @@ function EntryEditor({
   const [forWhat, setForWhat] = useState(entry?.forWhat ?? '')
   const [exactTimesCleared, setExactTimesCleared] = useState(endOnly)
   const [validationError, setValidationError] = useState('')
-  const hasNames = ['Meeting', 'Doubts/Queries', 'Replies'].includes(type)
+  const hasNames = NAME_ENTRY_TYPE_SET.has(type)
   const hasDescription = !['Break', 'Washroom', 'Lunch'].includes(type)
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -1160,6 +1480,10 @@ function EntryEditor({
     }
     if (endAt && Date.parse(startAt) > Date.parse(endAt)) {
       setValidationError('Start time cannot be after end time.')
+      return
+    }
+    if (!endOnly && hasDescription && forWhat.trim().length > 200) {
+      setValidationError('For what must be 200 characters or fewer.')
       return
     }
     setValidationError('')
@@ -1202,7 +1526,7 @@ function EntryEditor({
             <label className="field">Type<select value={type} onChange={(event) => {
               const nextType = event.target.value as EntryType
               setType(nextType)
-              if (nextType === 'Work' || ['Break', 'Washroom', 'Lunch'].includes(nextType)) setSelectedNames([])
+              setSelectedNames(nextType === 'Status call' ? [ALL_NAME] : [])
             }}>{ENTRY_TYPES.map((item) => <option key={item} value={item}>{entryTypeLabel(item)}</option>)}</select></label>
             <label className="field">Start<input type="time" value={start} max={date === today ? currentTime : undefined} onChange={(event) => {
               setStart(event.target.value)
@@ -1224,7 +1548,17 @@ function EntryEditor({
           )}
           {!endOnly && hasNames && <NameSelector selected={selectedNames} options={nameOptions} onChange={setSelectedNames} onAddName={onAddName} />}
           {!endOnly && hasDescription && (
-            <label className="field">For what<input value={forWhat} onChange={(event) => setForWhat(event.target.value)} placeholder="Optional" /></label>
+            <QuickFillField
+              type={type}
+              label="For what"
+              value={forWhat}
+              onChange={setForWhat}
+              records={records}
+              now={now}
+              phrases={phrases}
+              hidden={hiddenReasons}
+              onHideRecent={onHideRecent}
+            />
           )}
           {validationError && <p className="form-error" role="alert">{validationError}</p>}
           <div className="modal-actions">

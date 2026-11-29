@@ -164,6 +164,7 @@ function getRemoteRecord(value: unknown): RemoteRecord {
         kind: row.kind,
         occurredAt: row.occurredAt,
         type: row.type,
+        forWhat: typeof row.forWhat === 'string' ? row.forWhat : '',
         createdAt: row.createdAt,
         ...(typeof row.createdAtExact === 'number' ? { createdAtExact: row.createdAtExact } : {}),
         updatedAt: row.updatedAt,

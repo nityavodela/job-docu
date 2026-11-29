@@ -96,7 +96,7 @@ export function validateRecord(value: unknown): LogRecord | null {
       !(ENTRY_TYPES as readonly string[]).includes(record.type) ||
       (record.withWho !== null && (typeof record.withWho !== 'string' || record.withWho.length > 500)) ||
       typeof record.forWhat !== 'string' ||
-      record.forWhat.length > 2_000 ||
+      record.forWhat.length > 200 ||
       (record.startedAtExact !== undefined && (!Number.isSafeInteger(record.startedAtExact) || Number(record.startedAtExact) < 0)) ||
       (record.endedAtExact !== undefined && (!Number.isSafeInteger(record.endedAtExact) || Number(record.endedAtExact) < 0))
     ) return null
@@ -105,10 +105,11 @@ export function validateRecord(value: unknown): LogRecord | null {
 
   if (record.kind === 'event') {
     if (
-      !hasOnlyFields(record, [...commonFields, 'occurredAt', 'type']) ||
+      !hasOnlyFields(record, [...commonFields, 'occurredAt', 'type', 'forWhat']) ||
       !isIsoTimestamp(record.occurredAt) ||
       typeof record.type !== 'string' ||
-      !(EVENT_TYPES as readonly string[]).includes(record.type)
+      !(EVENT_TYPES as readonly string[]).includes(record.type) ||
+      (record.forWhat !== undefined && (typeof record.forWhat !== 'string' || record.forWhat.length > 200))
     ) return null
     return record as unknown as LogRecord
   }
@@ -143,7 +144,7 @@ export function asDatabaseValues(record: LogRecord): unknown[] {
     null,
     record.type,
     null,
-    null,
+    record.forWhat || null,
     null,
     null,
     record.occurredAt,

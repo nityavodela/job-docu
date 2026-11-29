@@ -12,8 +12,8 @@ export default defineConfig({
         name: 'Personal work log',
         short_name: 'Work log',
         description: 'A private, offline-first personal work log.',
-        theme_color: '#f5f6f2',
-        background_color: '#f5f6f2',
+        theme_color: '#111111',
+        background_color: '#111111',
         display: 'standalone',
         start_url: '/',
         icons: [
