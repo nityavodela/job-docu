@@ -158,6 +158,7 @@ export function getRecentReasons(
   type: ReasonType,
   now: number,
   hidden: readonly string[] = getHiddenReasons()[type] ?? [],
+  limit = 5,
 ): string[] {
   const oldest = now - 30 * 24 * 60 * 60_000
   const reasons = new Map<string, { phrase: string; count: number; latest: number }>()
@@ -178,6 +179,6 @@ export function getRecentReasons(
   return [...reasons.values()]
     .filter(({ phrase }) => !hiddenKeys.has(phrase.toLocaleLowerCase()))
     .sort((left, right) => right.count - left.count || right.latest - left.latest || left.phrase.localeCompare(right.phrase))
-    .slice(0, 5)
+    .slice(0, limit)
     .map(({ phrase }) => phrase)
 }
