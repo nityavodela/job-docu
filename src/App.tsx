@@ -2093,7 +2093,6 @@ function RecordBottomSheet({
   const [exactTimesCleared, setExactTimesCleared] = useState(endOnly)
   const [validationError, setValidationError] = useState('')
   const [activeSection, setActiveSection] = useState<SheetSection | null>(initialSection)
-  const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [showAllPhrases, setShowAllPhrases] = useState(false)
   const isPausedEntry = currentEntry?.type === 'Paused'
   const hasNames = !endOnly && mode === 'entry' && (isPausedEntry || NAME_ENTRY_TYPE_SET.has(type))
@@ -2221,6 +2220,7 @@ function RecordBottomSheet({
       if (event.target === event.currentTarget) onClose()
     }}>
       <form className="record-sheet" role="dialog" aria-modal="true" aria-labelledby="record-sheet-title" onSubmit={(event) => void submit(event)}>
+        <div className="sheet-drag-handle" aria-hidden="true" />
         <header className="record-sheet-header">
           <h2 id="record-sheet-title">{title}</h2>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close">×</button>
@@ -2416,15 +2416,9 @@ function RecordBottomSheet({
             <button
               type="button"
               className="sheet-delete-button"
-              aria-label={confirmingDelete ? `Confirm delete ${existingRecord.type}` : `Delete ${existingRecord.type}`}
-              onClick={() => {
-                if (!confirmingDelete) {
-                  setConfirmingDelete(true)
-                  return
-                }
-                void onDelete(existingRecord)
-              }}
-            >{confirmingDelete ? 'Confirm delete' : 'Delete'}</button>
+              aria-label={`Delete ${existingRecord.type}`}
+              onClick={() => void onDelete(existingRecord)}
+            >Delete</button>
           )}
           <button type="button" className="secondary-button sheet-cancel-button" onClick={onClose}>Cancel</button>
           <button type="submit" className="primary-button sheet-save-button">Save</button>
