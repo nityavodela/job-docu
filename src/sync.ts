@@ -157,6 +157,8 @@ function getRemoteRecord(value: unknown): RemoteRecord {
         forWhat: typeof row.forWhat === 'string' ? row.forWhat : '',
         ...(typeof row.startedAtExact === 'number' ? { startedAtExact: row.startedAtExact } : {}),
         ...(typeof row.endedAtExact === 'number' ? { endedAtExact: row.endedAtExact } : {}),
+        taskGroupId: typeof row.taskGroupId === 'string' ? row.taskGroupId : null,
+        pausedType: typeof row.pausedType === 'string' ? row.pausedType : null,
         createdAt: row.createdAt,
         ...(typeof row.createdAtExact === 'number' ? { createdAtExact: row.createdAtExact } : {}),
         updatedAt: row.updatedAt,

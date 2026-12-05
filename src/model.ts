@@ -7,6 +7,24 @@ export const ENTRY_TYPES = [
   'Break',
   'Washroom',
   'Lunch',
+  'Paused',
+] as const
+export const TASK_TYPES = [
+  'Work',
+  'Meeting',
+  'Doubts/Queries',
+  'Replies',
+  'Status call',
+] as const
+export const SELECTABLE_ENTRY_TYPES = [
+  'Work',
+  'Meeting',
+  'Doubts/Queries',
+  'Replies',
+  'Status call',
+  'Break',
+  'Washroom',
+  'Lunch',
 ] as const
 export const NAME_ENTRY_TYPES = [
   'Meeting',
@@ -25,6 +43,7 @@ export const EVENT_TYPES = [
 ] as const
 
 export type EntryType = (typeof ENTRY_TYPES)[number]
+export type TaskType = (typeof TASK_TYPES)[number]
 export type EventType = (typeof EVENT_TYPES)[number]
 export type SyncStatus = 'pending' | 'synced'
 
@@ -46,6 +65,8 @@ export interface Entry extends BaseRecord {
   type: EntryType
   withWho: string | null
   forWhat: string
+  taskGroupId?: string | null
+  pausedType?: TaskType | null
   startedAtExact?: number
   endedAtExact?: number
 }

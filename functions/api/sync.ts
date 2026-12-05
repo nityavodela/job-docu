@@ -4,10 +4,10 @@ import { asDatabaseValues, jsonResponse, readJsonBody, validateRecord, type Envi
 const UPSERT_SQL = `
   INSERT INTO entries (
     id, kind, date, startAt, endAt, type, withWho, forWhat,
-    startedAtExact, endedAtExact, occurredAt, createdAt, updatedAt,
-    deleted, createdAtExact, serverUpdatedAt
+    startedAtExact, endedAtExact, taskGroupId, pausedType, occurredAt,
+    createdAt, updatedAt, deleted, createdAtExact, serverUpdatedAt
   ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     MAX(?, COALESCE((SELECT MAX(serverUpdatedAt) + 1 FROM entries), ?))
   )
   ON CONFLICT(id) DO UPDATE SET
@@ -20,6 +20,8 @@ const UPSERT_SQL = `
     forWhat = excluded.forWhat,
     startedAtExact = excluded.startedAtExact,
     endedAtExact = excluded.endedAtExact,
+    taskGroupId = excluded.taskGroupId,
+    pausedType = excluded.pausedType,
     occurredAt = excluded.occurredAt,
     createdAt = excluded.createdAt,
     updatedAt = excluded.updatedAt,

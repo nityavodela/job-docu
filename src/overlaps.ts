@@ -34,7 +34,7 @@ export function calculateDayOverlaps(
   const intervals: TimedEntry[] = []
 
   for (const record of records) {
-    if (record.kind !== 'entry' || record.deleted) continue
+    if (record.kind !== 'entry' || record.deleted || record.type === 'Paused') continue
     const rawStart = clockMinute(Date.parse(record.startAt))
     let rawEnd = clockMinute(record.endAt ? Date.parse(record.endAt) : now)
     if (record.endAt !== null && rawEnd === rawStart) rawEnd += MINUTE

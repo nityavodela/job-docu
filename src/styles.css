@@ -118,6 +118,7 @@ h2 { margin: 0; font-size: 20px; letter-spacing: -.025em; }
 .mark-break { --type-color: var(--type-break); }
 .mark-washroom { --type-color: var(--type-washroom); }
 .mark-lunch { --type-color: var(--type-lunch); }
+.mark-paused { --type-color: var(--muted); }
 .record-mark { background: var(--type-color, var(--muted)); }
 .record-type-tag { display: inline-flex; width: fit-content; align-items: center; padding: 3px 7px; color: var(--tag-text); background: var(--type-color, var(--fill)); border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 1.2; }
 .helper-text { margin: 9px 0 0; color: var(--muted); font-size: 12px; }
@@ -133,10 +134,16 @@ h2 { margin: 0; font-size: 20px; letter-spacing: -.025em; }
 .record-info > span, .record-info small { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .record-info small { max-width: 100%; }
 .record-duration { margin: 0 4px; font-size: 11px; font-weight: 600; white-space: nowrap; }
-.stop-button { min-height: 38px; padding: 0 11px; color: var(--accent-text); background: var(--accent); border: 0; border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 700; }
-.reason-button { min-height: 36px; padding: 0 9px; color: var(--accent); background: var(--fill); border: 1px solid var(--control-border); border-radius: 9px; cursor: pointer; font-size: 11px; font-weight: 700; }
+.entry-running-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
+.stop-button, .pause-button, .resume-button { min-height: 44px; padding: 0 10px; border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.stop-button { color: var(--accent-text); background: var(--accent); border: 0; }
+.pause-button, .resume-button { color: var(--accent); background: var(--fill); border: 1px solid var(--control-border); }
+.reason-button { min-height: 44px; padding: 0 9px; color: var(--accent); background: var(--fill); border: 1px solid var(--control-border); border-radius: 9px; cursor: pointer; font-size: 11px; font-weight: 700; }
 .overlap-chip { flex: 0 0 auto; min-height: 44px; padding: 0 9px; color: var(--accent); background: var(--fill); border: 1px solid var(--accent); border-radius: 999px; cursor: pointer; font-size: 10px; font-weight: 700; white-space: nowrap; }
 .is-running { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.paused-running-record { border-style: dashed; }
+.paused-running-record .record-mark { background: var(--muted); }
+.paused-running-record .record-type-tag { color: var(--background); }
 .event-record { gap: 8px; min-height: 48px; }
 .event-content { display: flex; flex: 1 1 auto; min-width: 0; min-height: 44px; align-items: center; gap: 8px; padding: 0; color: inherit; background: transparent; border: 0; text-align: left; }
 .event-mark { color: var(--accent); font-size: 20px; line-height: 1; }
@@ -165,6 +172,12 @@ h2 { margin: 0; font-size: 20px; letter-spacing: -.025em; }
 .toast-error { color: var(--error-text); background: var(--danger); }
 .toast button { width: 32px; height: 32px; border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 22px; }
 .status-undo-strip { position: fixed; z-index: 10; right: 10px; bottom: calc(var(--bottom-bar-height) + 10px); left: 10px; display: flex; max-width: 740px; min-height: 52px; align-items: center; justify-content: space-between; gap: 10px; margin: 0 auto; padding: 6px 12px; color: var(--accent-text); background: var(--accent); border: 1px solid var(--accent); border-radius: 12px; box-shadow: var(--shadow); font-size: 13px; font-weight: 700; }
+.task-strip { position: fixed; z-index: 10; right: 10px; bottom: calc(var(--bottom-bar-height) + 10px); left: 10px; display: grid; max-width: 740px; gap: 7px; margin: 0 auto; padding: 9px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); }
+.task-strip-heading { display: flex; min-height: 32px; align-items: center; justify-content: space-between; gap: 8px; color: var(--text); font-size: 12px; }
+.task-strip-heading button { flex: 0 0 44px; width: 44px; height: 44px; margin: -6px -5px -6px 0; color: var(--muted); background: transparent; border: 0; cursor: pointer; font-size: 22px; }
+.task-strip-options { display: flex; flex-wrap: wrap; gap: 5px; }
+.task-strip-chip { min-height: 44px; padding: 0 10px; color: var(--accent); background: var(--fill); border: 1px solid var(--control-border); border-radius: 999px; cursor: pointer; font-size: 11px; font-weight: 700; }
+.status-undo-strip.has-task-strip { bottom: calc(var(--bottom-bar-height) + 116px); }
 .status-undo-strip button { min-width: 56px; min-height: 44px; padding: 0 10px; color: var(--accent-text); background: transparent; border: 1px solid var(--accent-text); border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 700; }
 .settings-backdrop { position: fixed; z-index: 8; top: var(--visual-viewport-offset-top, 0px); right: 0; left: 0; display: grid; height: var(--visual-viewport-height, 100dvh); align-items: end; padding: 0; background: rgb(0 0 0 / 68%); }
 .settings-modal { width: min(100%, 560px); max-height: min(92dvh, calc(var(--visual-viewport-height) - 16px)); overflow-y: auto; margin: auto auto 0; padding: 25px 20px max(24px, env(safe-area-inset-bottom)); color: var(--text); background: var(--background); border: 1px solid var(--border); border-radius: 22px 22px 0 0; box-shadow: var(--shadow); }

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { liveQuery } from 'dexie'
 import { addDays, format, parseISO } from 'date-fns'
 import {
-  ENTRY_TYPES,
   EVENT_TYPES,
   type Entry,
   type EntryType,
@@ -12,11 +11,15 @@ import {
   getRecords,
   makeBackup,
   newId,
+  pauseRunningEntry,
   restoreBackup,
+  resumePausedEntry,
   saveRecord,
+  stopEntriesAtomically,
+  stopPausedEntry,
   softDeleteRecord,
 } from './db'
-import { NAME_ENTRY_TYPES } from './model'
+import { NAME_ENTRY_TYPES, SELECTABLE_ENTRY_TYPES, TASK_TYPES, type TaskType } from './model'
 import {
   getSyncToken,
   localWriteCompleted,
@@ -51,9 +54,13 @@ import {
 } from './reasons'
 import { calculateDayTotals } from './totals'
 import { calculateDayOverlaps } from './overlaps'
+import { isPausableType } from './taskSegments'
 
 const TIME_ZONE = 'Asia/Kolkata'
 const NAME_ENTRY_TYPE_SET: ReadonlySet<EntryType> = new Set(NAME_ENTRY_TYPES)
+type TaskStrip =
+  | { id: string; kind: 'interrupt'; taskType: TaskType }
+  | { id: string; kind: 'resume'; pausedEntries: Entry[] }
 type SettingsPage = 'menu' | 'sync' | 'names' | 'phrases' | 'backup'
 const dayFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: TIME_ZONE,
@@ -148,6 +155,14 @@ function formatDay(date: string): string {
   return format(parseISO(date), 'EEEE, d MMMM yyyy')
 }
 
+function pausedTaskLabel(entry: Entry): string {
+  return [
+    entry.pausedType ? entryTypeLabel(entry.pausedType) : 'Task',
+    entry.withWho,
+    entry.forWhat,
+  ].filter(Boolean).join(' · ')
+}
+
 function App() {
   const [records, setRecords] = useState<LogRecord[] | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -166,6 +181,8 @@ function App() {
   const [quickReasonTarget, setQuickReasonTarget] = useState<LogEvent | null>(null)
   const [undoableStatusCall, setUndoableStatusCall] = useState<Entry | null>(null)
   const undoStatusCallTimer = useRef<number | undefined>(undefined)
+  const [taskStrip, setTaskStrip] = useState<TaskStrip | null>(null)
+  const taskStripTimer = useRef<number | undefined>(undefined)
   const [startType, setStartType] = useState<EntryType>('Work')
   const [startNames, setStartNames] = useState<string[]>([])
   const [startForWhat, setStartForWhat] = useState('')
@@ -254,6 +271,7 @@ function App() {
 
   useEffect(() => () => {
     if (undoStatusCallTimer.current !== undefined) window.clearTimeout(undoStatusCallTimer.current)
+    if (taskStripTimer.current !== undefined) window.clearTimeout(taskStripTimer.current)
   }, [])
 
   const [dayStart, dayEnd] = dayRange(selectedDate)
@@ -328,6 +346,23 @@ function App() {
       record.kind === 'entry' && record.endAt === null && record.date < todayDate)
     : []
   const dailyListRecords = sortedRecords.filter((record) => record.kind !== 'entry' || record.endAt !== null)
+  const activeMinutesByTaskGroup = new Map<string, number>()
+  for (const record of loadedRecords) {
+    if (
+      record.kind !== 'entry' ||
+      record.deleted ||
+      record.type === 'Paused' ||
+      !record.taskGroupId
+    ) continue
+    const start = Math.max(dayStart, clockMinute(Date.parse(record.startAt)))
+    const end = Math.min(dayEnd, clockMinute(record.endAt ? Date.parse(record.endAt) : now))
+    if (end > start) {
+      activeMinutesByTaskGroup.set(
+        record.taskGroupId,
+        (activeMinutesByTaskGroup.get(record.taskGroupId) ?? 0) + Math.floor((end - start) / 60_000),
+      )
+    }
+  }
   const totals = calculateDayTotals(entries, dayStart, dayEnd, now)
   const overlaps = useMemo(
     () => calculateDayOverlaps(dayRecords, dayStart, dayEnd, now),
@@ -491,40 +526,135 @@ function App() {
     }
   }
 
-  function stopEntry(entry: Entry) {
+  function dismissTaskStrip() {
+    if (taskStripTimer.current !== undefined) window.clearTimeout(taskStripTimer.current)
+    taskStripTimer.current = undefined
+    setTaskStrip(null)
+  }
+
+  function showTaskStrip(strip: TaskStrip, dismissAfter?: number) {
+    if (taskStripTimer.current !== undefined) window.clearTimeout(taskStripTimer.current)
+    taskStripTimer.current = undefined
+    setTaskStrip(strip)
+    if (dismissAfter !== undefined) {
+      taskStripTimer.current = window.setTimeout(() => {
+        setTaskStrip((current) => current?.id === strip.id ? null : current)
+        taskStripTimer.current = undefined
+      }, dismissAfter)
+    }
+  }
+
+  async function showResumeStrip() {
+    try {
+      const currentRecords = await getRecords()
+      const pausedEntries = currentRecords
+        .filter((record): record is Entry =>
+          record.kind === 'entry' &&
+          !record.deleted &&
+          record.type === 'Paused' &&
+          record.endAt === null,
+        )
+        .sort((left, right) =>
+          Date.parse(right.startAt) - Date.parse(left.startAt) ||
+          (right.createdAtExact ?? 0) - (left.createdAtExact ?? 0),
+        )
+        .slice(0, 3)
+      if (!pausedEntries.length) {
+        dismissTaskStrip()
+        return
+      }
+      showTaskStrip({ id: newId(), kind: 'resume', pausedEntries })
+    } catch (cause) {
+      setError(`Could not load paused tasks: ${String(cause)}`)
+    }
+  }
+
+  async function pauseTask(entry: Entry) {
+    if (!isPausableType(entry.type)) return
+    const exactAt = Date.now()
+    const stamp = new Date(exactAt)
+    stamp.setSeconds(0, 0)
+    const at = stamp.toISOString()
+    try {
+      await pauseRunningEntry(entry.id, newId(), entry.taskGroupId ?? newId(), at, exactAt, dateInIndia(stamp))
+      localWriteCompleted()
+      setError('')
+      setNotice('')
+      showTaskStrip({ id: newId(), kind: 'interrupt', taskType: entry.type }, 10_000)
+    } catch (cause) {
+      setError(`Could not pause ${entry.type}: ${String(cause)}`)
+    }
+  }
+
+  async function resumeTask(entry: Entry) {
+    const exactAt = Date.now()
+    const stamp = new Date(exactAt)
+    stamp.setSeconds(0, 0)
+    try {
+      await resumePausedEntry(entry.id, newId(), stamp.toISOString(), exactAt, dateInIndia(stamp))
+      localWriteCompleted()
+      setError('')
+      setNotice('')
+      dismissTaskStrip()
+    } catch (cause) {
+      setError(`Could not resume ${pausedTaskLabel(entry)}: ${String(cause)}`)
+    }
+  }
+
+  async function startInterruptingTask(type: TaskType) {
+    dismissTaskStrip()
+    if (type === 'Status call') await startStatusCall()
+    else await startEntry(type)
+  }
+
+  async function stopEntry(entry: Entry) {
     const endedAtExact = Date.now()
     const stamp = new Date(endedAtExact)
     stamp.setSeconds(0, 0)
-    void persist({ ...entry, endAt: stamp.toISOString(), endedAtExact, updatedAt: stamp.toISOString() }, `${entry.type} stopped`)
+    const at = stamp.toISOString()
+    try {
+      if (entry.type === 'Paused') await stopPausedEntry(entry.id, at, endedAtExact)
+      else await saveRecord({ ...entry, endAt: at, endedAtExact, updatedAt: at })
+      localWriteCompleted()
+      setError('')
+      setNotice(`${entry.type} stopped`)
+      window.setTimeout(() => setNotice(''), 2500)
+      await showResumeStrip()
+    } catch (cause) {
+      setError(`Could not stop ${entry.type}: ${String(cause)}`)
+    }
   }
 
-  function stopAll() {
+  async function stopAll() {
     const running = runningEntries
     if (!running.length) return
     const endedAtExact = Date.now()
     const stamp = new Date(endedAtExact)
     stamp.setSeconds(0, 0)
-    const iso = stamp.toISOString()
-    void Promise.all(running.map((entry) => saveRecord({ ...entry, endAt: iso, endedAtExact, updatedAt: iso })))
-      .then(() => {
-        localWriteCompleted()
-        setError('')
-        setNotice(`${running.length} running ${running.length === 1 ? 'entry' : 'entries'} stopped`)
-      })
-      .catch((cause: unknown) => setError(`Could not stop all entries: ${String(cause)}`))
+    try {
+      const count = await stopEntriesAtomically(running, stamp.toISOString(), endedAtExact)
+      localWriteCompleted()
+      setError('')
+      setNotice(`${count} running ${count === 1 ? 'entry' : 'entries'} stopped`)
+      window.setTimeout(() => setNotice(''), 2500)
+      await showResumeStrip()
+    } catch (cause) {
+      setError(`Could not stop all entries: ${String(cause)}`)
+    }
   }
 
-  function stopAtEndOfStartDay(entry: Entry) {
+  async function stopAtEndOfStartDay(entry: Entry) {
     const endAt = new Date(dayRange(entry.date)[1] - 60_000)
     const iso = endAt.toISOString()
     const entryWithoutExactTimes = { ...entry }
     delete entryWithoutExactTimes.startedAtExact
     delete entryWithoutExactTimes.endedAtExact
-    void persist({
+    if (await persist({
       ...entryWithoutExactTimes,
       endAt: iso,
       updatedAt: new Date().toISOString(),
     }, `${entry.type} stopped at 23:59 on ${entry.date}`)
+    ) await showResumeStrip()
   }
 
   async function handleSaveEntry(data: Omit<Entry, 'id' | 'kind' | 'createdAt' | 'updatedAt' | 'deleted'>, previous?: Entry) {
@@ -536,6 +666,8 @@ function App() {
       ...data,
       id: previous?.id ?? newId(),
       kind: 'entry',
+      taskGroupId: previous?.taskGroupId,
+      pausedType: previous?.pausedType,
       createdAtExact: previous
         ? (Number.isFinite(previousCreatedAtExact) ? previousCreatedAtExact : Date.now())
         : Date.now(),
@@ -598,7 +730,7 @@ function App() {
 
   async function copyForExcel() {
     const rows = [
-      ['Date', 'Start', 'End', 'Type', 'With who', 'For what', 'Minutes', 'Seconds', 'Overlaps'],
+      ['Date', 'Start', 'End', 'Type', 'With who', 'For what', 'Paused task', 'Minutes', 'Seconds', 'Overlaps'],
       ...timeOrderedRecords.map((record) => record.kind === 'entry'
         ? [
             record.date,
@@ -607,13 +739,14 @@ function App() {
             entryTypeLabel(record.type),
             record.withWho ?? '',
             record.forWhat,
+            record.type === 'Paused' ? pausedTaskLabel(record) : '',
             String(Math.floor(entryDuration(record, now) / 60_000)),
             record.startedAtExact !== undefined && record.endedAtExact !== undefined
               ? String((record.endedAtExact - record.startedAtExact) / 1000)
               : '',
             String(overlaps.overlapCountByEntryId.get(record.id) ?? 0),
           ]
-        : [selectedDate, timeInIndia(record.occurredAt), '', record.type, '', record.forWhat ?? '', '', '', '']),
+        : [selectedDate, timeInIndia(record.occurredAt), '', record.type, '', record.forWhat ?? '', '', '', '', '']),
     ]
     try {
       await navigator.clipboard.writeText(rows.map((row) => row.map((field) => field.replace(/[\t\r\n]/g, ' ')).join('\t')).join('\n'))
@@ -625,7 +758,7 @@ function App() {
   }
 
   async function copyReport() {
-    const typeLines = ENTRY_TYPES
+    const typeLines = SELECTABLE_ENTRY_TYPES
       .map((type) => `${entryTypeLabel(type)}: ${minutesLabel(totals.byType[type])}`)
     const lines = [
       `Work log — ${formatDay(selectedDate)}`,
@@ -649,8 +782,13 @@ function App() {
         const rangeEnd = end === undefined
           ? ''
           : `–${timeInIndia(new Date(Math.min(end, dayEnd - 60_000)))}`
-        const details = [record.withWho, record.forWhat].filter(Boolean).join(' — ')
-        return `${timeInIndia(new Date(start))}${rangeEnd}  ${duration}  ${entryTypeLabel(record.type)}${details ? `  ${details}` : ''}`
+        const details = record.type === 'Paused'
+          ? ''
+          : [record.withWho, record.forWhat].filter(Boolean).join(' — ')
+        const label = record.type === 'Paused'
+          ? `Paused: ${pausedTaskLabel(record)}`
+          : entryTypeLabel(record.type)
+        return `${timeInIndia(new Date(start))}${rangeEnd}  ${duration}  ${label}${details ? `  ${details}` : ''}`
       }),
     ]
     try {
@@ -782,7 +920,7 @@ function App() {
               <section className="type-totals" aria-label="Per-type totals">
                 <h3>Per-type totals</h3>
                 <div className="type-total-grid">
-                  {ENTRY_TYPES.map((type) => (
+                  {SELECTABLE_ENTRY_TYPES.map((type) => (
                     <div key={type}><span className={`record-type-tag ${entryMarkClass(type)}`}>{entryTypeLabel(type)}</span><strong>{minutesLabel(totals.byType[type])}</strong></div>
                   ))}
                 </div>
@@ -801,8 +939,12 @@ function App() {
                         <span className={`record-mark ${entryMarkClass(record.type)}`} />
                         <div className="timeline-entry">
                           <span className="timeline-time">{timeInIndia(new Date(start))}–{end === undefined ? '' : timeInIndia(new Date(Math.min(end, dayEnd - 60_000)))}</span>
-                          <strong className={`record-type-tag ${entryMarkClass(record.type)}`}>{entryTypeLabel(record.type)} · {duration}</strong>
-                          {(record.withWho || record.forWhat) && <small>{[record.withWho, record.forWhat].filter(Boolean).join(' · ')}</small>}
+                          <strong className={`record-type-tag ${entryMarkClass(record.type)}`}>
+                            {record.type === 'Paused' ? `Paused · ${duration}` : `${entryTypeLabel(record.type)} · ${duration}`}
+                          </strong>
+                          {record.type === 'Paused'
+                            ? <small>Paused: {pausedTaskLabel(record)}</small>
+                            : (record.withWho || record.forWhat) && <small>{[record.withWho, record.forWhat].filter(Boolean).join(' · ')}</small>}
                         </div>
                         {(overlaps.overlapCountByEntryId.get(record.id) ?? 0) > 0 && (
                           <button
@@ -831,9 +973,11 @@ function App() {
                         <div>
                           <strong className={`record-type-tag ${entryMarkClass(entry.type)}`}>{entryTypeLabel(entry.type)}</strong>
                           <span>Left running from {entry.date}</span>
-                          {entry.forWhat && <small>{entry.forWhat}</small>}
+                          {entry.type === 'Paused'
+                            ? <small>Paused: {pausedTaskLabel(entry)}</small>
+                            : entry.forWhat && <small>{entry.forWhat}</small>}
                         </div>
-                        <button className="reason-button" onClick={() => openReasonSheet(entry)}>Reason</button>
+                        {entry.type !== 'Paused' && <button className="reason-button" onClick={() => openReasonSheet(entry)}>Reason</button>}
                         <button className="secondary-button" onClick={() => stopAtEndOfStartDay(entry)}>
                           Stop at 23:59 on {entry.date}
                         </button>
@@ -851,14 +995,25 @@ function App() {
                     <button className="stop-all" onClick={stopAll}>Stop all</button>
                   </div>
                   <div className="record-list">
-                    {runningEntries.map((entry) => (
+                    {runningEntries.map((entry) => entry.type === 'Paused' ? (
+                      <PausedRunningCard
+                        key={entry.id}
+                        entry={entry}
+                        now={now}
+                        onEdit={() => setEditor({ entry })}
+                        onResume={() => void resumeTask(entry)}
+                        onStop={() => void stopEntry(entry)}
+                      />
+                    ) : (
                       <EntryListRow
                         key={entry.id}
                         entry={entry}
                         now={now}
+                        combinedActiveMinutes={entry.taskGroupId ? activeMinutesByTaskGroup.get(entry.taskGroupId) : undefined}
                         overlapCount={overlaps.overlapCountByEntryId.get(entry.id) ?? 0}
                         onEdit={() => setEditor({ entry })}
-                        onStop={() => stopEntry(entry)}
+                        onStop={() => void stopEntry(entry)}
+                        onPause={isPausableType(entry.type) ? () => void pauseTask(entry) : undefined}
                         onReason={() => openReasonSheet(entry)}
                         onOverlaps={() => setOverlapEntryId(entry.id)}
                       />
@@ -881,7 +1036,7 @@ function App() {
                   <div><span>Connection drops</span><strong>{dropCount}</strong></div>
                 </div>
                 <div className="type-total-grid compact-type-totals">
-                  {ENTRY_TYPES.map((type) => (
+                  {SELECTABLE_ENTRY_TYPES.map((type) => (
                     <div key={type}><span className={`record-type-tag ${entryMarkClass(type)}`}>{entryTypeLabel(type)}</span><strong>{minutesLabel(totals.byType[type])}</strong></div>
                   ))}
                 </div>
@@ -973,8 +1128,40 @@ function App() {
         </div>
       )}
 
+      {taskStrip && isToday && (
+        <section className="task-strip" aria-label={taskStrip.kind === 'interrupt' ? 'Start an interrupting task' : 'Resume a paused task'}>
+          <div className="task-strip-heading">
+            <strong>{taskStrip.kind === 'interrupt'
+              ? `Start what interrupted ${entryTypeLabel(taskStrip.taskType)}?`
+              : 'Resume a paused task?'}</strong>
+            <button type="button" onClick={dismissTaskStrip} aria-label="Dismiss task actions">×</button>
+          </div>
+          {taskStrip.kind === 'interrupt' ? (
+            <div className="task-strip-options compact-chip-row">
+              {TASK_TYPES.map((type) => (
+                <button key={type} type="button" className="task-strip-chip" onClick={() => void startInterruptingTask(type)}>
+                  {entryTypeLabel(type)}
+                </button>
+              ))}
+              <button type="button" className="task-strip-chip" onClick={() => {
+                dismissTaskStrip()
+                setActionPanel('start')
+              }}>Other</button>
+            </div>
+          ) : (
+            <div className="task-strip-options compact-chip-row">
+              {taskStrip.pausedEntries.map((entry) => (
+                <button key={entry.id} type="button" className="task-strip-chip" onClick={() => void resumeTask(entry)}>
+                  {pausedTaskLabel(entry)}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {undoableStatusCall && isToday && (
-        <div className="status-undo-strip" role="status" aria-live="polite">
+        <div className={`status-undo-strip ${taskStrip ? 'has-task-strip' : ''}`} role="status" aria-live="polite">
           <span>Status call started</span>
           <button onClick={() => void undoStatusCall()}>Undo</button>
         </div>
@@ -1059,7 +1246,7 @@ function App() {
                   <button className="icon-button panel-close" onClick={() => setActionPanel(null)} aria-label="Close action panel">×</button>
                 </div>
                 <div className="type-chips compact-chip-row" aria-label="Entry type">
-                  {ENTRY_TYPES.map((type) => (
+                  {SELECTABLE_ENTRY_TYPES.map((type) => (
                     <button
                       key={type}
                       type="button"
@@ -1137,23 +1324,34 @@ function App() {
   )
 }
 
-function EntryListRow({ entry, now, onEdit, onStop, onReason, overlapCount = 0, onOverlaps, editable = true }: {
+function EntryListRow({ entry, now, combinedActiveMinutes, onEdit, onStop, onPause, onReason, overlapCount = 0, onOverlaps, editable = true }: {
   entry: Entry
   now: number
+  combinedActiveMinutes?: number
   onEdit?: () => void
   onStop?: () => void
+  onPause?: () => void
   onReason?: () => void
   overlapCount?: number
   onOverlaps?: () => void
   editable?: boolean
 }) {
+  const details = [
+    entry.withWho,
+    entry.forWhat,
+    combinedActiveMinutes === undefined ? '' : `Today active ${minutesLabel(combinedActiveMinutes)}`,
+  ].filter(Boolean)
   const content = (
     <>
       <span className={`record-mark ${entryMarkClass(entry.type)}`} />
       <span className="record-info">
-        <strong className={`record-type-tag ${entryMarkClass(entry.type)}`}>{entryTypeLabel(entry.type)}</strong>
+        <strong className={`record-type-tag ${entryMarkClass(entry.type)}`}>
+          {entry.type === 'Paused' ? 'Paused' : entryTypeLabel(entry.type)}
+        </strong>
         <span>{timeInIndia(entry.startAt)} – {entry.endAt ? timeInIndia(entry.endAt) : 'Running now'}</span>
-        {(entry.withWho || entry.forWhat) && <small>{[entry.withWho, entry.forWhat].filter(Boolean).join(' · ')}</small>}
+        {entry.type === 'Paused'
+          ? <small>Paused: {pausedTaskLabel(entry)}</small>
+          : details.length > 0 && <small>{details.join(' · ')}</small>}
       </span>
       <span className="record-duration">{formatDurationForDisplay(entry, now)}</span>
     </>
@@ -1165,7 +1363,37 @@ function EntryListRow({ entry, now, onEdit, onStop, onReason, overlapCount = 0, 
         : <div className="record-content">{content}</div>}
       {overlapCount > 0 && <button className="overlap-chip" onClick={onOverlaps}>Overlaps {overlapCount}</button>}
       {onReason && <button className="reason-button" onClick={onReason}>Reason</button>}
-      {onStop && <button className="stop-button" onClick={onStop}>Stop</button>}
+      {(onPause || onStop) && (
+        <div className="entry-running-actions">
+          {onPause && <button className="pause-button" onClick={onPause}>Pause</button>}
+          {onStop && <button className="stop-button" onClick={onStop}>Stop</button>}
+        </div>
+      )}
+    </article>
+  )
+}
+
+function PausedRunningCard({ entry, now, onEdit, onResume, onStop }: {
+  entry: Entry
+  now: number
+  onEdit: () => void
+  onResume: () => void
+  onStop: () => void
+}) {
+  return (
+    <article className="record paused-running-record">
+      <button className="record-content" onClick={onEdit}>
+        <span className="record-mark mark-paused" />
+        <span className="record-info">
+          <strong className="record-type-tag mark-paused">Paused</strong>
+          <span>Paused since {timeInIndia(entry.startAt)} · {formatDurationForDisplay(entry, now)}</span>
+          <small>{pausedTaskLabel(entry)}</small>
+        </span>
+      </button>
+      <div className="entry-running-actions">
+        <button className="resume-button" onClick={onResume}>Resume</button>
+        <button className="stop-button" onClick={onStop}>Stop</button>
+      </div>
     </article>
   )
 }
@@ -1867,13 +2095,16 @@ function RecordBottomSheet({
   const [activeSection, setActiveSection] = useState<SheetSection | null>(initialSection)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [showAllPhrases, setShowAllPhrases] = useState(false)
-  const hasNames = !endOnly && mode === 'entry' && NAME_ENTRY_TYPE_SET.has(type)
+  const isPausedEntry = currentEntry?.type === 'Paused'
+  const hasNames = !endOnly && mode === 'entry' && (isPausedEntry || NAME_ENTRY_TYPE_SET.has(type))
   const hasDescription = !endOnly && mode === 'entry' && !['Break', 'Washroom', 'Lunch'].includes(type)
   const reasonType: ReasonType = event?.type ?? type
   const sections: SheetSection[] = mode === 'reason'
     ? event ? ['time', 'reason'] : ['forWhat']
     : endOnly
       ? ['time']
+      : isPausedEntry
+        ? ['time', 'with', 'forWhat']
       : ['type', 'time', ...(hasNames ? ['with' as const] : []), ...(hasDescription ? ['forWhat' as const] : [])]
   const recentPhrases = getRecentReasons(records, reasonType, now, hiddenReasons[reasonType] ?? [], Number.MAX_SAFE_INTEGER)
   const recentKeys = new Set(recentPhrases.map((phrase) => phrase.toLocaleLowerCase()))
@@ -2014,7 +2245,7 @@ function RecordBottomSheet({
                   <div className="sheet-active-row">
                     <span className="sheet-active-label">Type</span>
                     <div className="type-chips compact-chip-row sheet-type-chips" aria-label="Entry type">
-                      {ENTRY_TYPES.map((item) => (
+                      {SELECTABLE_ENTRY_TYPES.map((item) => (
                         <button
                           key={item}
                           type="button"

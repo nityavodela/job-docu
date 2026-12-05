@@ -1,4 +1,4 @@
-import { ENTRY_TYPES, EVENT_TYPES, type LogRecord } from '../../src/model'
+import { ENTRY_TYPES, EVENT_TYPES, TASK_TYPES, type LogRecord } from '../../src/model'
 
 export interface Environment {
   DB: D1Database
@@ -86,7 +86,16 @@ export function validateRecord(value: unknown): LogRecord | null {
       'forWhat',
       'startedAtExact',
       'endedAtExact',
+      'taskGroupId',
+      'pausedType',
     ]
+    const validTaskGroupId = record.taskGroupId === undefined ||
+      record.taskGroupId === null ||
+      (typeof record.taskGroupId === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record.taskGroupId))
+    const validPausedType = record.pausedType === undefined ||
+      record.pausedType === null ||
+      (typeof record.pausedType === 'string' && (TASK_TYPES as readonly string[]).includes(record.pausedType))
     if (
       !hasOnlyFields(record, fields) ||
       !isDate(record.date) ||
@@ -97,6 +106,14 @@ export function validateRecord(value: unknown): LogRecord | null {
       (record.withWho !== null && (typeof record.withWho !== 'string' || record.withWho.length > 500)) ||
       typeof record.forWhat !== 'string' ||
       record.forWhat.length > 200 ||
+      !validTaskGroupId ||
+      !validPausedType ||
+      (record.type === 'Paused' && (
+        typeof record.taskGroupId !== 'string' ||
+        typeof record.pausedType !== 'string' ||
+        !(TASK_TYPES as readonly string[]).includes(record.pausedType)
+      )) ||
+      (record.type !== 'Paused' && record.pausedType != null) ||
       (record.startedAtExact !== undefined && (!Number.isSafeInteger(record.startedAtExact) || Number(record.startedAtExact) < 0)) ||
       (record.endedAtExact !== undefined && (!Number.isSafeInteger(record.endedAtExact) || Number(record.endedAtExact) < 0))
     ) return null
@@ -129,6 +146,8 @@ export function asDatabaseValues(record: LogRecord): unknown[] {
       record.forWhat || null,
       record.startedAtExact ?? null,
       record.endedAtExact ?? null,
+      record.taskGroupId ?? null,
+      record.pausedType ?? null,
       null,
       record.createdAt,
       record.updatedAt,
@@ -145,6 +164,8 @@ export function asDatabaseValues(record: LogRecord): unknown[] {
     record.type,
     null,
     record.forWhat || null,
+    null,
+    null,
     null,
     null,
     record.occurredAt,
