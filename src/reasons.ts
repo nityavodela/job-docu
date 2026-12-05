@@ -23,6 +23,7 @@ export const STARTER_PHRASES: SavedPhrases = {
   'Doubts/Queries': [...COMMON_TIMED_PHRASES, 'Requirement clarification', 'Bug clarification', 'Access issue'],
   Replies: [...COMMON_TIMED_PHRASES, 'Email reply', 'Chat reply', 'Client reply'],
   'Status call': [...COMMON_TIMED_PHRASES, 'Daily status', 'Sprint update'],
+  Paused: [],
   Break: [...COMMON_TIMED_PHRASES],
   Washroom: [...COMMON_TIMED_PHRASES],
   Lunch: [...COMMON_TIMED_PHRASES],

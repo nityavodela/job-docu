@@ -1,5 +1,6 @@
 import Dexie, { type EntityTable } from 'dexie'
-import { ENTRY_TYPES, EVENT_TYPES, type EntryType, type EventType, type Entry, type LogEvent, type LogRecord } from './model'
+import { ENTRY_TYPES, EVENT_TYPES, TASK_TYPES, type EntryType, type EventType, type Entry, type LogEvent, type LogRecord, type TaskType } from './model'
+import { createPauseTransition, createResumeTransition, stopPausedTransition } from './taskSegments'
 import { addImportedNames, getLocalNames } from './names'
 import { getSavedPhrases, isSavedPhrases, mergeSavedPhrases } from './reasons'
 
@@ -11,6 +12,7 @@ export {
   type EventType,
   type LogEvent,
   type LogRecord,
+  type TaskType,
 } from './model'
 
 class WorkLogDatabase extends Dexie {
@@ -47,6 +49,18 @@ class WorkLogDatabase extends Dexie {
           const exactStart = record.kind === 'entry' ? record.startedAtExact : undefined
           const updatedAt = Date.parse(record.updatedAt)
           record.createdAtExact = exactStart ?? (Number.isFinite(updatedAt) ? updatedAt : Date.now())
+        })
+      })
+    this.version(4)
+      .stores({
+        records: 'id, kind, date, startAt, occurredAt, deleted, syncStatus, syncPendingSince, updatedAt, createdAtExact',
+        syncMeta: 'key',
+      })
+      .upgrade(async (transaction) => {
+        await transaction.table('records').toCollection().modify((record: LogRecord) => {
+          if (record.kind !== 'entry') return
+          record.taskGroupId ??= null
+          record.pausedType ??= null
         })
       })
   }
@@ -96,19 +110,106 @@ function migrateLegacyEvent(record: unknown): unknown {
 }
 
 export async function saveRecord(record: LogRecord): Promise<void> {
+  await database.transaction('rw', database.records, () => putRecordInTransaction(record))
+}
+
+async function putRecordInTransaction(record: LogRecord): Promise<void> {
+  const previous = await database.records.get(record.id)
+  const createdAtExact = previous?.createdAtExact
+    ?? record.createdAtExact
+    ?? (record.kind === 'entry' ? record.startedAtExact : undefined)
+    ?? Date.parse(record.updatedAt)
+  await database.records.put({
+    ...record,
+    createdAtExact: Number.isFinite(createdAtExact) ? createdAtExact : Date.now(),
+    updatedAt: new Date().toISOString(),
+    syncStatus: 'pending',
+    syncPendingSince: Date.now(),
+  })
+}
+
+export async function pauseRunningEntry(
+  taskId: string,
+  pausedId: string,
+  generatedGroupId: string,
+  at: string,
+  exactAt: number,
+  date: string,
+): Promise<void> {
   await database.transaction('rw', database.records, async () => {
-    const previous = await database.records.get(record.id)
-    const createdAtExact = previous?.createdAtExact
-      ?? record.createdAtExact
-      ?? (record.kind === 'entry' ? record.startedAtExact : undefined)
-      ?? Date.parse(record.updatedAt)
-    await database.records.put({
-      ...record,
-      createdAtExact: Number.isFinite(createdAtExact) ? createdAtExact : Date.now(),
-      updatedAt: new Date().toISOString(),
-      syncStatus: 'pending',
-      syncPendingSince: Date.now(),
-    })
+    const task = await database.records.get(taskId)
+    if (!task || task.kind !== 'entry' || task.deleted || task.endAt !== null || task.type === 'Paused') {
+      throw new Error('This task is no longer running.')
+    }
+    const taskGroupId = task.taskGroupId ?? generatedGroupId
+    const { endedTask, pausedEntry } = createPauseTransition(
+      task,
+      pausedId,
+      taskGroupId,
+      at,
+      exactAt,
+      date,
+    )
+    await putRecordInTransaction(endedTask)
+    await putRecordInTransaction(pausedEntry)
+  })
+}
+
+export async function resumePausedEntry(
+  pausedId: string,
+  resumedId: string,
+  at: string,
+  exactAt: number,
+  date: string,
+): Promise<void> {
+  await database.transaction('rw', database.records, async () => {
+    const paused = await database.records.get(pausedId)
+    if (!paused || paused.kind !== 'entry' || paused.deleted || paused.endAt !== null || paused.type !== 'Paused') {
+      throw new Error('This task is no longer paused.')
+    }
+    const previousTask = (await database.records.toArray())
+      .filter((record): record is Entry =>
+        record.kind === 'entry' &&
+        !record.deleted &&
+        record.type !== 'Paused' &&
+        record.taskGroupId === paused.taskGroupId &&
+        record.endAt === paused.startAt,
+      )
+      .sort((left, right) => Date.parse(right.startAt) - Date.parse(left.startAt))[0]
+    const transition = createResumeTransition(paused, previousTask, resumedId, at, exactAt, date)
+    await putRecordInTransaction(transition.pausedEntry)
+    if (transition.reopenedTask) await putRecordInTransaction(transition.reopenedTask)
+    if (transition.resumedTask) await putRecordInTransaction(transition.resumedTask)
+  })
+}
+
+export async function stopPausedEntry(pausedId: string, at: string, exactAt: number): Promise<void> {
+  await database.transaction('rw', database.records, async () => {
+    const paused = await database.records.get(pausedId)
+    if (!paused || paused.kind !== 'entry' || paused.deleted || paused.endAt !== null || paused.type !== 'Paused') {
+      throw new Error('This task is no longer paused.')
+    }
+    await putRecordInTransaction(stopPausedTransition(paused, at, exactAt))
+  })
+}
+
+export async function stopEntriesAtomically(
+  entries: readonly Entry[],
+  at: string,
+  exactAt: number,
+): Promise<number> {
+  return database.transaction('rw', database.records, async () => {
+    let stopped = 0
+    for (const entry of entries) {
+      const current = await database.records.get(entry.id)
+      if (!current || current.kind !== 'entry' || current.deleted || current.endAt !== null) continue
+      const updated = current.type === 'Paused'
+        ? stopPausedTransition(current, at, exactAt)
+        : { ...current, endAt: at, endedAtExact: exactAt }
+      await putRecordInTransaction(updated)
+      stopped += 1
+    }
+    return stopped
   })
 }
 
@@ -120,7 +221,7 @@ export async function makeBackup(): Promise<string> {
   const records = await getRecords()
   return JSON.stringify({
     format: 'personal-work-log',
-    version: 5,
+    version: 6,
     records,
     names: getLocalNames(),
     phrases: getSavedPhrases(),
@@ -142,6 +243,12 @@ export function isLogRecord(value: unknown): value is LogRecord {
 
   if (item.kind === 'entry') {
     const entry = item as Partial<Entry>
+    const validTaskGroupId = entry.taskGroupId === undefined ||
+      entry.taskGroupId === null ||
+      (typeof entry.taskGroupId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(entry.taskGroupId))
+    const validPausedType = entry.pausedType === undefined ||
+      entry.pausedType === null ||
+      TASK_TYPES.includes(entry.pausedType as TaskType)
     return (
       typeof entry.date === 'string' &&
       typeof entry.startAt === 'string' &&
@@ -149,6 +256,13 @@ export function isLogRecord(value: unknown): value is LogRecord {
       ENTRY_TYPES.includes(entry.type as EntryType) &&
       (entry.withWho === null || typeof entry.withWho === 'string') &&
       typeof entry.forWhat === 'string' &&
+      validTaskGroupId &&
+      validPausedType &&
+      (entry.type !== 'Paused' || (
+        typeof entry.taskGroupId === 'string' &&
+        TASK_TYPES.includes(entry.pausedType as TaskType)
+      )) &&
+      (entry.type === 'Paused' || entry.pausedType == null) &&
       (entry.startedAtExact === undefined || (typeof entry.startedAtExact === 'number' && Number.isFinite(entry.startedAtExact))) &&
       (entry.endedAtExact === undefined || (typeof entry.endedAtExact === 'number' && Number.isFinite(entry.endedAtExact)))
     )
@@ -171,7 +285,7 @@ export async function restoreBackup(contents: string): Promise<number> {
     !backup ||
     typeof backup !== 'object' ||
     (backup as { format?: unknown }).format !== 'personal-work-log' ||
-    ![undefined, 1, 2, 3, 4, 5].includes((backup as { version?: number }).version) ||
+    ![undefined, 1, 2, 3, 4, 5, 6].includes((backup as { version?: number }).version) ||
     !Array.isArray((backup as { records?: unknown }).records)
   ) {
     throw new Error('This file is not a valid Work log backup.')
@@ -247,7 +361,12 @@ export async function mergePulledRecords(incoming: LogRecord[]): Promise<void> {
       const remote = withCreatedAtExact(rawRemote)
       const local = await database.records.get(remote.id)
       if (local?.syncStatus === 'pending') continue
-      if (local?.kind === 'entry' && local.endAt === null) continue
+      if (
+        local?.kind === 'entry' &&
+        local.endAt === null &&
+        remote.kind === 'entry' &&
+        remote.endAt === null
+      ) continue
       if (local && Date.parse(local.updatedAt) >= Date.parse(remote.updatedAt)) {
         if (Date.parse(local.updatedAt) > Date.parse(remote.updatedAt)) {
           await database.records.put({

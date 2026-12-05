@@ -14,6 +14,8 @@ interface EntryRow {
   forWhat: string | null
   startedAtExact: number | null
   endedAtExact: number | null
+  taskGroupId: string | null
+  pausedType: string | null
   occurredAt: string | null
   createdAt: string
   updatedAt: string
@@ -31,7 +33,7 @@ export const onRequestGet: PagesFunction<Environment> = async ({ request, env })
   try {
     const result = await env.DB.prepare(`
       SELECT id, kind, date, startAt, endAt, type, withWho, forWhat,
-        startedAtExact, endedAtExact, occurredAt, createdAt, updatedAt,
+        startedAtExact, endedAtExact, taskGroupId, pausedType, occurredAt, createdAt, updatedAt,
         deleted, serverUpdatedAt, createdAtExact
       FROM entries
       WHERE serverUpdatedAt > ?
