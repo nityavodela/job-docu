@@ -398,14 +398,14 @@ h2 { margin: 0; font-size: 20px; letter-spacing: -.025em; }
 .quick-reason-strip .hide-reason-button { width: 44px; min-height: 44px; }
 .quick-reason-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); font-size: 13px; }
 .quick-reason-heading button { min-height: 44px; padding: 0 var(--space-2); color: var(--muted); background: transparent; border: 1px solid var(--control-border); border-radius: 8px; cursor: pointer; }
-.overlap-sheet { position: fixed; z-index: 9; right: var(--popup-edge-right); bottom: calc(var(--bottom-bar-height) + var(--space-3)); left: var(--popup-edge-left); max-width: 560px; max-height: min(52dvh, calc(var(--visual-viewport-height) - 24px)); overflow-y: auto; margin: 0 auto; padding: var(--space-3) var(--sheet-padding-right) var(--sheet-bottom-padding) var(--sheet-padding-left); background: var(--surface); border: 1px solid var(--accent); border-radius: 20px 20px 0 0; box-shadow: var(--shadow); }
+.overlap-sheet { position: fixed; z-index: 9; right: 0; bottom: calc(var(--bottom-bar-height) + var(--space-3)); left: 0; max-width: 560px; max-height: min(52dvh, calc(var(--visual-viewport-height) - var(--space-6))); overflow-y: auto; margin: 0 auto; padding: var(--space-3) var(--sheet-padding-right) var(--sheet-bottom-padding) var(--sheet-padding-left); background: var(--surface); border: 1px solid var(--accent); border-radius: 20px 20px 0 0; box-shadow: var(--shadow); }
 .overlap-entry-list { display: grid; gap: var(--space-2); }
 .overlap-entry { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: var(--space-1) var(--space-2); padding: var(--space-2); background: var(--fill); border: 1px solid var(--border); border-radius: 9px; }
 .overlap-entry time { color: var(--muted); font-size: 11px; text-align: right; }
 .overlap-entry small { grid-column: 1 / -1; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 
-.picker-backdrop { position: fixed; z-index: 12; inset: 0; display: grid; align-items: end; padding: 0 var(--popup-edge-right) max(var(--bottom-bar-height), calc(var(--keyboard-height) + env(safe-area-inset-bottom) + var(--space-2))) 0; padding-left: var(--popup-edge-left); background: rgb(0 0 0 / 68%); }
-.sheet-picker-backdrop { z-index: 15; top: var(--visual-viewport-offset-top, 0px); right: 0; bottom: auto; left: 0; height: var(--visual-viewport-height, 100dvh); padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); }
+.picker-backdrop { position: fixed; z-index: 12; inset: 0; display: grid; align-items: end; padding: 0 0 max(var(--bottom-bar-height), calc(var(--keyboard-height) + env(safe-area-inset-bottom) + var(--space-2))); background: rgb(0 0 0 / 68%); }
+.sheet-picker-backdrop { z-index: 15; top: var(--visual-viewport-offset-top, 0px); right: 0; bottom: auto; left: 0; height: var(--visual-viewport-height, 100dvh); padding: 0; }
 .picker-sheet { width: min(100%, 560px); max-height: min(60dvh, calc(var(--visual-viewport-height) - var(--space-6))); overflow-y: auto; margin: 0 auto; padding: var(--space-3) var(--sheet-padding-right) var(--sheet-bottom-padding) var(--sheet-padding-left); background: var(--surface); border: 1px solid var(--accent); border-radius: 20px 20px 0 0; box-shadow: var(--shadow); }
 .picker-chip-list { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .name-selector-label { color: var(--muted); font-size: 11px; font-weight: 600; }
